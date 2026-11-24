@@ -3,10 +3,11 @@
   <head>
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-    <meta name="theme-color" content="#f5f7fb">
+    <meta name="theme-color" content="#0f172a">
     <meta name="description" content="Tap Link classroom attendance">
     <title>Tap Link — Attendance</title>
     <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='18' fill='%234268e8'/%3E%3Ctext x='32' y='43' text-anchor='middle' font-family='Arial' font-size='36' font-weight='700' fill='white'%3ET%3C/text%3E%3C/svg%3E">
+    <link rel="stylesheet" href="/node_modules/leaflet/dist/leaflet.css">
     <link rel="stylesheet" href="styles.css">
   </head>
   <body>
@@ -21,6 +22,7 @@
           <button id="logout-button" class="button button-quiet" type="button">Log out</button>
         </div>
       </header>
+      <p id="database-error" class="auth-error database-error" role="alert" hidden></p>
 
       <section id="login-view" class="login-layout">
         <div class="welcome-copy">
@@ -100,7 +102,7 @@
             <label class="field-label" for="recovery-confirm-password">Confirm new password</label>
             <input id="recovery-confirm-password" class="text-input" name="confirmPassword" type="password" autocomplete="new-password" minlength="6" required>
             <p id="recovery-message" class="auth-error" role="status" hidden></p>
-            <p class="demo-hint">Demo recovery only checks the account saved in this browser. It does not send an email.</p>
+            <p class="demo-hint">Demo recovery checks the username and email saved in the database. It does not send an email.</p>
             <button class="button button-primary button-full" type="submit">Reset password</button>
             <button id="back-to-signin-button" class="forgot-password-button" type="button">Back to sign in</button>
           </form>
@@ -146,6 +148,26 @@
             <button id="save-section-name" class="button button-primary" type="button">Save name</button>
           </div>
           <p id="section-error" class="auth-error" role="alert" hidden></p>
+          <section class="geofence-editor" aria-labelledby="geofence-editor-title">
+            <div class="geofence-editor-heading">
+              <div>
+                <h3 id="geofence-editor-title">Automatic check-in location</h3>
+                <p>Click the map to set the pin. Students can check in automatically inside this radius.</p>
+              </div>
+              <label class="geofence-radius-wrap">
+                <span>Radius (meters)</span>
+                <input id="geofence-radius" class="text-input" type="number" min="25" max="5000" step="25" value="200">
+              </label>
+            </div>
+            <div class="geofence-map-actions">
+              <button id="use-current-location" class="button button-secondary" type="button">Use my location</button>
+              <button id="save-geofence" class="button button-primary" type="button">Save location</button>
+              <button id="toggle-geofence-map" class="button button-quiet" type="button" aria-controls="section-geofence-map" aria-expanded="true">Hide map</button>
+            </div>
+            <p id="geofence-editor-status" class="geofence-editor-status" role="status" aria-live="polite"></p>
+            <div id="section-geofence-map" class="geofence-map" role="application" aria-label="Set automatic check-in location"></div>
+            <p id="geofence-coordinates" class="geofence-coordinates">No location set for this section.</p>
+          </section>
           <div class="subject-manager">
             <label class="subject-add-wrap">
               <span class="visually-hidden">New subject name</span>
@@ -159,10 +181,39 @@
               <span class="visually-hidden">New student name</span>
               <input id="new-student" class="text-input" type="text" placeholder="Student name">
             </label>
+            <label class="student-email-wrap">
+              <span class="visually-hidden">Student email</span>
+              <input id="new-student-email" class="text-input" type="email" placeholder="Student email (optional)">
+            </label>
             <button id="add-student-button" class="button button-primary" type="button">Add student</button>
           </div>
           <p id="student-error" class="auth-error" role="alert" hidden></p>
           <div id="student-roster" class="student-roster"></div>
+          <section class="attendance-sheet" aria-labelledby="attendance-sheet-title">
+            <div class="attendance-sheet-heading">
+              <div>
+                <h3 id="attendance-sheet-title">Attendance sheet</h3>
+                <p>Daily records for this section and subject.</p>
+              </div>
+              <button id="download-attendance-csv" class="button button-secondary" type="button">Download CSV</button>
+            </div>
+            <div class="attendance-table-wrap">
+              <table class="attendance-table">
+                <thead>
+                  <tr>
+                    <th scope="col">Date</th>
+                    <th scope="col">Time</th>
+                    <th scope="col">Student</th>
+                    <th scope="col">Email</th>
+                    <th scope="col">Subject</th>
+                    <th scope="col">Status</th>
+                  </tr>
+                </thead>
+                <tbody id="attendance-history-body"></tbody>
+              </table>
+              <p id="attendance-history-empty" class="attendance-history-empty" hidden>No attendance has been recorded for this subject yet.</p>
+            </div>
+          </section>
         </section>
       </section>
 
@@ -173,14 +224,15 @@
             <h1>Your subjects</h1>
             <p>Choose a subject to check in or view your attendance.</p>
           </div>
-          <div class="date-chip"><span class="status-dot"></span> Grade 10 · Section A</div>
+          <div class="date-chip"><span class="status-dot"></span> <span id="student-section-label">No class linked</span></div>
         </div>
+        <p id="student-link-warning" class="auth-error student-link-warning" role="alert" hidden></p>
         <div id="subject-list" class="subject-grid" aria-label="Your subjects"></div>
         <section id="checkin-panel" class="checkin-panel" hidden>
           <div class="checkin-copy">
             <span class="eyebrow">SUBJECT CHECK-IN</span>
             <h2 id="checkin-title"></h2>
-            <p id="checkin-description">When you open a subject, Tap Link can check your current location. If you’re inside the demo zone, you’ll be marked present automatically.</p>
+            <p id="checkin-description">When you open a subject, Tap Link can check your current location against your section’s saved check-in area.</p>
           </div>
           <div class="checkin-actions">
             <div id="location-status" class="location-status" role="status" aria-live="polite">
@@ -194,13 +246,14 @@
           </div>
           <div class="demo-banner">
             <span aria-hidden="true">ⓘ</span>
-            <span>GPS uses the USTP CDO campus location (200 m radius). Verify the pin and test the boundary on site before relying on attendance records.</span>
+            <span>Your teacher sets the check-in pin and radius for your section. Location access requires your permission and can be less accurate indoors.</span>
           </div>
         </section>
       </section>
 
       <footer class="footer">Tap Link <span>·</span> Attendance made clear.</footer>
     </main>
+    <script src="/node_modules/leaflet/dist/leaflet.js" defer></script>
     <script src="app.js" defer></script>
   </body>
 </html>

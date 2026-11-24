@@ -18,70 +18,146 @@ const GEOFENCE = {
 
 const SUBJECTS_KEY = "tap-link-subjects";
 const SECTIONS_KEY = "tap-link-sections";
-
-function getSavedSections() {
-  try {
-    const saved = JSON.parse(localStorage.getItem(SECTIONS_KEY));
-    if (Array.isArray(saved)) {
-      return saved.filter((candidate) => candidate && typeof candidate.id === "string").map((savedSection) => {
-        const defaultSection = SECTIONS.find((section) => section.id === savedSection.id);
-        return {
-          id: savedSection.id,
-          title: typeof savedSection.title === "string" ? savedSection.title : defaultSection ? defaultSection.title : "New section",
-          students: Array.isArray(savedSection.students) ? savedSection.students : defaultSection ? defaultSection.students : []
-        };
-      });
-    }
-  } catch {
-    // Use the default section names.
-  }
-  return SECTIONS;
-}
-
-function getSavedSubjects() {
-  try {
-    const saved = JSON.parse(localStorage.getItem(SUBJECTS_KEY));
-    return Array.isArray(saved) ? saved : ["Mathematics", "English", "Science"];
-  } catch {
-    return ["Mathematics", "English", "Science"];
-  }
-}
+const ACCOUNTS_KEY = "tap-link-accounts";
+const DEFAULT_SUBJECTS = ["Mathematics", "English", "Science"];
 
 const state = {
   role: null,
   name: "",
+  email: "",
   authMode: "signin",
-  subjects: getSavedSubjects(),
-  sections: getSavedSections(),
+  subjects: [...DEFAULT_SUBJECTS],
+  sections: SECTIONS.map((section) => ({
+    ...section,
+    students: section.students.map((student) => ({ ...student }))
+  })),
   sectionId: null,
   subject: null,
   attendance: {},
+  attendanceRecords: [],
   editingStudentId: null,
   editingSectionId: null,
   sectionMenuId: null
 };
 
-const ACCOUNTS_KEY = "tap-link-accounts";
+const databaseError = document.querySelector("#database-error");
+let dataSaveQueue = Promise.resolve();
+let migrationPromise;
+let geofenceMap;
+let geofenceMarker;
+let geofenceCircle;
+let geofenceMapSectionId;
+let draftGeofence;
+let geofenceMapHidden = false;
 
-function getAccounts() {
+async function apiRequest(url, options = {}) {
+  const headers = { Accept: "application/json", ...options.headers };
+  if (options.body) headers["Content-Type"] = "application/json";
+  const response = await fetch(url, { ...options, headers });
+  const responseText = await response.text();
+  let result;
   try {
-    return JSON.parse(localStorage.getItem(ACCOUNTS_KEY) || "{}");
+    result = responseText ? JSON.parse(responseText) : {};
   } catch {
-    return {};
+    const message = response.status === 403 || response.status === 405
+      ? "The current host blocked the database request. Start Tap Link with npm start and open the URL served by that Node server, not a static preview."
+      : `The server returned an unexpected response (HTTP ${response.status}).`;
+    const error = new Error(message);
+    error.status = response.status;
+    throw error;
+  }
+  if (!response.ok) {
+    const error = new Error(result.error || "The request could not be completed.");
+    error.status = response.status;
+    throw error;
+  }
+  return result;
+}
+
+function showDatabaseError(message = "") {
+  databaseError.textContent = message;
+  databaseError.hidden = !message;
+}
+
+function readLegacyValue(key) {
+  const raw = localStorage.getItem(key);
+  if (raw === null) return undefined;
+  try {
+    return JSON.parse(raw);
+  } catch {
+    throw new Error(`Saved browser data for ${key} could not be read.`);
   }
 }
 
-function saveAccounts(accounts) {
-  localStorage.setItem(ACCOUNTS_KEY, JSON.stringify(accounts));
+async function migrateLegacyData() {
+  let accounts;
+  let sections;
+  let subjects;
+  try {
+    accounts = readLegacyValue(ACCOUNTS_KEY);
+    sections = readLegacyValue(SECTIONS_KEY);
+    subjects = readLegacyValue(SUBJECTS_KEY);
+  } catch (error) {
+    showDatabaseError(`Could not import old browser data: ${error.message}`);
+    return;
+  }
+  if (accounts === undefined && sections === undefined && subjects === undefined) return;
+
+  const result = await apiRequest("/api/migrate", {
+    method: "POST",
+    body: JSON.stringify({
+      accounts: accounts && typeof accounts === "object" ? accounts : {},
+      sections: Array.isArray(sections) ? sections : SECTIONS,
+      subjects: Array.isArray(subjects) ? subjects : DEFAULT_SUBJECTS,
+      attendance: {}
+    })
+  });
+  if (result.migrated) {
+    try {
+      localStorage.removeItem(ACCOUNTS_KEY);
+      localStorage.removeItem(SECTIONS_KEY);
+      localStorage.removeItem(SUBJECTS_KEY);
+    } catch (error) {
+      showDatabaseError(`Legacy data was imported, but browser copies could not be removed: ${error.message}`);
+    }
+  }
 }
 
-async function hashPassword(password) {
-  if (window.crypto && window.crypto.subtle) {
-    const bytes = new TextEncoder().encode(password);
-    const digest = await window.crypto.subtle.digest("SHA-256", bytes);
-    return Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, "0")).join("");
+function ensureLegacyMigration() {
+  if (!migrationPromise) migrationPromise = migrateLegacyData();
+  return migrationPromise;
+}
+
+async function loadAppData() {
+  const data = await apiRequest("/api/data");
+  state.sections = data.sections;
+  state.subjects = data.subjects;
+  state.attendance = data.attendance;
+  state.sectionId = null;
+  state.subject = state.subjects[0] || null;
+}
+
+async function enterAccount(account) {
+  state.role = account.role;
+  state.name = account.name;
+  state.email = account.email;
+  await loadAppData();
+  accountLabel.textContent = `${state.name} · ${state.role}`;
+  accountBar.hidden = false;
+  showDatabaseError();
+  showView(state.role);
+  if (state.role === "teacher") renderTeacher();
+  else renderStudent();
+}
+
+async function initializeApp() {
+  await ensureLegacyMigration();
+  try {
+    const result = await apiRequest("/api/me");
+    await enterAccount(result.account);
+  } catch (error) {
+    if (error.status !== 401) throw error;
   }
-  return password;
 }
 
 function setAuthError(message = "") {
@@ -159,6 +235,11 @@ const studentRoster = document.querySelector("#student-roster");
 const subjectList = document.querySelector("#subject-list");
 const checkinPanel = document.querySelector("#checkin-panel");
 const locationStatus = document.querySelector("#location-status");
+const attendanceHistoryBody = document.querySelector("#attendance-history-body");
+const attendanceHistoryTable = document.querySelector(".attendance-table");
+const attendanceHistoryEmpty = document.querySelector("#attendance-history-empty");
+const downloadAttendanceButton = document.querySelector("#download-attendance-csv");
+let attendanceHistoryRequestId = 0;
 
 document.querySelector("#login-form").addEventListener("submit", async (event) => {
   event.preventDefault();
@@ -171,69 +252,57 @@ document.querySelector("#login-form").addEventListener("submit", async (event) =
     return;
   }
 
-  const accounts = getAccounts();
-  const passwordHash = await hashPassword(password);
-  let account;
-
-  if (state.authMode === "create") {
-    const firstName = String(formData.get("firstName") || "").trim();
-    const middleName = String(formData.get("middleName") || "").trim();
-    const lastName = String(formData.get("lastName") || "").trim();
-    const extension = String(formData.get("extension") || "").trim();
-    const email = String(formData.get("email") || "").trim();
-    const role = String(formData.get("role") || "");
-    const name = [firstName, middleName, lastName, extension].filter(Boolean).join(" ");
-
-    if (!firstName || !lastName || !email || !["student", "teacher"].includes(role)) {
-      setAuthError("Enter your first name, last name, email, and account role.");
-      return;
-    }
-    if (password !== confirmPassword) {
-      setAuthError("Passwords do not match.");
-      return;
-    }
-    const normalizedEmail = email.toLowerCase();
-    const emailExists = Object.values(accounts).some((savedAccount) =>
-      String(savedAccount.email || savedAccount.username || "").trim().toLowerCase() === normalizedEmail
-    );
-    if (emailExists) {
-      setAuthError("An account with this email already exists.");
-      return;
-    }
-    account = { username: normalizedEmail, email, firstName, middleName, lastName, extension, name, role, passwordHash };
-    accounts[`email:${normalizedEmail}`] = account;
-    saveAccounts(accounts);
-  } else {
-    const username = String(formData.get("username") || "").trim().toLowerCase();
-    const matches = Object.values(accounts).filter((savedAccount) =>
-      String(savedAccount.username || savedAccount.email || savedAccount.name || "").trim().toLowerCase() === username
-    );
-    if (matches.length > 1) {
-      setAuthError("More than one account matches. Sign in with the account’s email address.");
-      return;
-    }
-    account = matches[0];
-    if (!account || account.passwordHash !== passwordHash) {
-      setAuthError("Incorrect username or password.");
-      return;
-    }
+  if (state.authMode === "create" && password !== confirmPassword) {
+    setAuthError("Passwords do not match.");
+    return;
   }
 
-  state.role = account.role;
-  state.name = account.name;
-  setAuthError();
-
-  accountLabel.textContent = `${state.name} · ${state.role}`;
-  accountBar.hidden = false;
-  showView(state.role);
-  if (state.role === "teacher") renderTeacher();
-  else renderStudent();
+  try {
+    await ensureLegacyMigration();
+    let result;
+    if (state.authMode === "create") {
+      result = await apiRequest("/api/register", {
+        method: "POST",
+        body: JSON.stringify({
+          firstName: String(formData.get("firstName") || "").trim(),
+          middleName: String(formData.get("middleName") || "").trim(),
+          lastName: String(formData.get("lastName") || "").trim(),
+          extension: String(formData.get("extension") || "").trim(),
+          email: String(formData.get("email") || "").trim(),
+          role: String(formData.get("role") || ""),
+          password
+        })
+      });
+    } else {
+      result = await apiRequest("/api/login", {
+        method: "POST",
+        body: JSON.stringify({
+          username: String(formData.get("username") || "").trim(),
+          password
+        })
+      });
+    }
+    await enterAccount(result.account);
+    setAuthError();
+  } catch (error) {
+    setAuthError(error.message);
+  }
 });
 
-document.querySelector("#logout-button").addEventListener("click", () => {
+document.querySelector("#logout-button").addEventListener("click", async () => {
+  try {
+    await apiRequest("/api/logout", { method: "POST", body: "{}" });
+  } catch (error) {
+    showDatabaseError(`Could not sign out: ${error.message}`);
+    return;
+  }
   state.role = null;
+  state.name = "";
+  state.email = "";
   state.sectionId = null;
   state.subject = null;
+  state.attendance = {};
+  state.attendanceRecords = [];
   checkinPanel.hidden = true;
   rosterPanel.hidden = true;
   accountBar.hidden = true;
@@ -268,24 +337,19 @@ document.querySelector("#recovery-form").addEventListener("submit", async (event
     return;
   }
 
-  const accounts = getAccounts();
-  const matches = Object.entries(accounts).filter(([, account]) =>
-    String(account.username || account.email || "").trim().toLowerCase() === username &&
-    String(account.email || "").trim().toLowerCase() === email
-  );
-  if (matches.length !== 1) {
-    message.textContent = "We couldn’t verify that username and email in this browser.";
+  try {
+    await ensureLegacyMigration();
+    const result = await apiRequest("/api/recover", {
+      method: "POST",
+      body: JSON.stringify({ username, email, password: newPassword })
+    });
+    message.textContent = result.message;
+    message.classList.add("auth-message-success");
     message.hidden = false;
-    return;
+  } catch (error) {
+    message.textContent = error.message;
+    message.hidden = false;
   }
-
-  const [key, account] = matches[0];
-  account.passwordHash = await hashPassword(newPassword);
-  accounts[key] = account;
-  saveAccounts(accounts);
-  message.textContent = "Password updated. Return to sign in with your new password.";
-  message.classList.add("auth-message-success");
-  message.hidden = false;
 });
 
 function showView(name) {
@@ -302,10 +366,30 @@ function getAttendance(studentId, subject) {
   return state.attendance[attendanceKey(studentId, subject)] || "unmarked";
 }
 
-function setAttendance(studentId, subject, status) {
-  state.attendance[attendanceKey(studentId, subject)] = status;
-  renderTeacher();
-  renderStudent();
+function setAttendance(studentId, subject, status, coordinates = null) {
+  if (!studentId || !subject) return Promise.resolve(false);
+  const key = attendanceKey(studentId, subject);
+  const previousStatus = state.attendance[key];
+  state.attendance[key] = status;
+  if (state.role === "teacher") renderTeacher();
+  else renderStudent();
+  const body = { studentId, subject, status };
+  if (coordinates) body.coordinates = coordinates;
+  return apiRequest("/api/attendance", {
+    method: "POST",
+    body: JSON.stringify(body)
+  }).then(() => {
+    showDatabaseError();
+    if (state.role === "teacher") void loadAttendanceHistory();
+    return true;
+  }).catch((error) => {
+    if (previousStatus) state.attendance[key] = previousStatus;
+    else delete state.attendance[key];
+    if (state.role === "teacher") renderTeacher();
+    else renderStudent();
+    showDatabaseError(`Could not save attendance: ${error.message}`);
+    return false;
+  });
 }
 
 function renderTeacher() {
@@ -447,13 +531,292 @@ function renderTeacher() {
     return option;
   }));
   rosterPanel.hidden = !selectedSection;
-  if (!selectedSection) return;
+  if (!selectedSection) {
+    void loadAttendanceHistory();
+    return;
+  }
 
   const section = selectedSection;
   rosterTitle.textContent = section.title;
   document.querySelector("#section-name").value = section.title;
+  renderGeofenceEditor(section);
   studentRoster.replaceChildren(...section.students.map((student) => renderStudentRow(student)));
+  void loadAttendanceHistory();
 }
+
+function setGeofenceEditorStatus(message = "", type = "") {
+  const status = document.querySelector("#geofence-editor-status");
+  status.textContent = message;
+  status.className = `geofence-editor-status${type ? ` is-${type}` : ""}`;
+}
+
+function updateGeofencePreview() {
+  const coordinates = document.querySelector("#geofence-coordinates");
+  const radiusMeters = Number(document.querySelector("#geofence-radius").value);
+  if (!draftGeofence) {
+    coordinates.textContent = "No location set for this section. Click the map to choose a pin.";
+    if (geofenceCircle) {
+      geofenceCircle.remove();
+      geofenceCircle = null;
+    }
+    return;
+  }
+  coordinates.textContent = `Pin: ${draftGeofence.latitude.toFixed(6)}, ${draftGeofence.longitude.toFixed(6)}`;
+  if (geofenceCircle) geofenceCircle.remove();
+  if (Number.isInteger(radiusMeters) && radiusMeters >= 25 && radiusMeters <= 5000 && geofenceMap) {
+    geofenceCircle = window.L.circle([draftGeofence.latitude, draftGeofence.longitude], {
+      radius: radiusMeters,
+      color: "#4268e8",
+      fillColor: "#4268e8",
+      fillOpacity: 0.12,
+      weight: 2
+    }).addTo(geofenceMap);
+  }
+}
+
+function setGeofencePin(latitude, longitude, panToPin = false) {
+  if (!window.L || !geofenceMap) {
+    setGeofenceEditorStatus("The map is unavailable. Refresh the page or contact the site administrator.", "error");
+    return;
+  }
+  draftGeofence = { latitude, longitude };
+  if (geofenceMarker) geofenceMarker.remove();
+  geofenceMarker = window.L.marker([latitude, longitude], { draggable: true }).addTo(geofenceMap);
+  geofenceMarker.on("dragend", () => {
+    const point = geofenceMarker.getLatLng();
+    setGeofencePin(point.lat, point.lng);
+  });
+  if (panToPin) geofenceMap.setView([latitude, longitude], Math.max(geofenceMap.getZoom(), 16));
+  updateGeofencePreview();
+  setGeofenceEditorStatus("Location selected. Save to apply it to this section.");
+}
+
+function renderGeofenceEditor(section) {
+  const geofence = section.geofence || {};
+  const hasLocation = Number.isFinite(geofence.latitude) && Number.isFinite(geofence.longitude);
+  const isSameSection = geofenceMapSectionId === section.id;
+  const radiusInput = document.querySelector("#geofence-radius");
+  radiusInput.value = String(geofence.radiusMeters || 200);
+  if (!isSameSection) {
+    draftGeofence = hasLocation
+      ? { latitude: geofence.latitude, longitude: geofence.longitude }
+      : null;
+  }
+
+  if (typeof window.L === "undefined") {
+    setGeofenceEditorStatus("The map could not be loaded. Refresh the page or contact the site administrator.", "error");
+    return;
+  }
+
+  const defaultCenter = [8.4860705, 124.656805];
+  const sectionCenter = hasLocation
+    ? [geofence.latitude, geofence.longitude]
+    : defaultCenter;
+  if (!geofenceMap) {
+    geofenceMap = window.L.map("section-geofence-map").setView(sectionCenter, hasLocation ? 16 : 13);
+    window.L.tileLayer("https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png", {
+      maxZoom: 19,
+      attribution: '&copy; <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener noreferrer">OpenStreetMap contributors</a>'
+    }).addTo(geofenceMap);
+    geofenceMap.on("click", (event) => setGeofencePin(event.latlng.lat, event.latlng.lng));
+  } else if (geofenceMapSectionId !== section.id) {
+    geofenceMap.setView(sectionCenter, hasLocation ? 16 : 13);
+  }
+  if (geofenceMapSectionId !== section.id) {
+    if (geofenceMarker) geofenceMarker.remove();
+    if (geofenceCircle) geofenceCircle.remove();
+    geofenceMarker = null;
+    geofenceCircle = null;
+  }
+  geofenceMapSectionId = section.id;
+  document.querySelector("#section-geofence-map").hidden = geofenceMapHidden;
+  const toggleButton = document.querySelector("#toggle-geofence-map");
+  toggleButton.textContent = geofenceMapHidden ? "Show map" : "Hide map";
+  toggleButton.setAttribute("aria-expanded", String(!geofenceMapHidden));
+  if (!geofenceMapHidden) window.requestAnimationFrame(() => geofenceMap.invalidateSize());
+  if (hasLocation && !isSameSection) {
+    setGeofencePin(geofence.latitude, geofence.longitude);
+    setGeofenceEditorStatus("Saved section location. Click or drag the pin to change it.");
+  } else if (hasLocation) {
+    updateGeofencePreview();
+  } else {
+    updateGeofencePreview();
+    setGeofenceEditorStatus("No automatic check-in location saved for this section yet.");
+  }
+}
+
+document.querySelector("#toggle-geofence-map").addEventListener("click", (event) => {
+  geofenceMapHidden = !geofenceMapHidden;
+  const mapElement = document.querySelector("#section-geofence-map");
+  mapElement.hidden = geofenceMapHidden;
+  event.currentTarget.textContent = geofenceMapHidden ? "Show map" : "Hide map";
+  event.currentTarget.setAttribute("aria-expanded", String(!geofenceMapHidden));
+  if (!geofenceMapHidden && geofenceMap) {
+    window.requestAnimationFrame(() => geofenceMap.invalidateSize());
+  }
+});
+
+document.querySelector("#geofence-radius").addEventListener("input", updateGeofencePreview);
+
+document.querySelector("#use-current-location").addEventListener("click", () => {
+  if (!navigator.geolocation) {
+    setGeofenceEditorStatus("Location is not available in this browser. Click the map to set the pin.", "error");
+    return;
+  }
+  setGeofenceEditorStatus("Finding your current location…");
+  navigator.geolocation.getCurrentPosition(
+    (position) => setGeofencePin(position.coords.latitude, position.coords.longitude, true),
+    (error) => {
+      const reason = error.code === error.PERMISSION_DENIED
+        ? "Location permission was denied."
+        : error.code === error.TIMEOUT
+          ? "Location lookup timed out."
+          : "Your location could not be determined.";
+      setGeofenceEditorStatus(`${reason} Click the map to set the pin instead.`, "error");
+    },
+    { enableHighAccuracy: true, timeout: 10000, maximumAge: 0 }
+  );
+});
+
+document.querySelector("#save-geofence").addEventListener("click", async () => {
+  const section = state.sections.find((candidate) => candidate.id === state.sectionId);
+  const radiusMeters = Number(document.querySelector("#geofence-radius").value);
+  if (!section) {
+    setGeofenceEditorStatus("Select a section first.", "error");
+    return;
+  }
+  if (!draftGeofence) {
+    setGeofenceEditorStatus("Click the map or use your location to choose a pin.", "error");
+    return;
+  }
+  if (!Number.isInteger(radiusMeters) || radiusMeters < 25 || radiusMeters > 5000) {
+    setGeofenceEditorStatus("Enter a whole-number radius between 25 and 5000 meters.", "error");
+    return;
+  }
+  const saveButton = document.querySelector("#save-geofence");
+  saveButton.disabled = true;
+  setGeofenceEditorStatus("Saving section location…");
+  try {
+    await dataSaveQueue;
+    const result = await apiRequest("/api/geofence", {
+      method: "POST",
+      body: JSON.stringify({
+        sectionId: section.id,
+        latitude: draftGeofence.latitude,
+        longitude: draftGeofence.longitude,
+        radiusMeters
+      })
+    });
+    section.geofence = result.geofence;
+    setGeofenceEditorStatus("Location saved for this section.", "success");
+    updateGeofencePreview();
+  } catch (error) {
+    setGeofenceEditorStatus(`Could not save location: ${error.message}`, "error");
+  } finally {
+    saveButton.disabled = false;
+  }
+});
+
+function formatAttendanceDate(date) {
+  return new Intl.DateTimeFormat("en-PH", {
+    year: "numeric",
+    month: "short",
+    day: "numeric",
+    timeZone: "Asia/Manila"
+  }).format(new Date(`${date}T00:00:00+08:00`));
+}
+
+function formatAttendanceTime(timestamp) {
+  return new Intl.DateTimeFormat("en-PH", {
+    hour: "numeric",
+    minute: "2-digit",
+    timeZone: "Asia/Manila"
+  }).format(new Date(timestamp));
+}
+
+async function loadAttendanceHistory() {
+  const requestId = ++attendanceHistoryRequestId;
+  const section = state.sections.find((candidate) => candidate.id === state.sectionId);
+  if (state.role !== "teacher" || !section || !state.subject) {
+    state.attendanceRecords = [];
+    renderAttendanceHistory();
+    return;
+  }
+  const query = new URLSearchParams({ sectionId: section.id, subject: state.subject });
+  try {
+    await dataSaveQueue;
+    const result = await apiRequest(`/api/attendance?${query}`);
+    if (requestId !== attendanceHistoryRequestId) return;
+    state.attendanceRecords = result.records;
+    renderAttendanceHistory();
+  } catch (error) {
+    if (requestId === attendanceHistoryRequestId) {
+      showDatabaseError(`Could not load attendance sheet: ${error.message}`);
+    }
+  }
+}
+
+function renderAttendanceHistory() {
+  const records = state.attendanceRecords;
+  attendanceHistoryTable.hidden = records.length === 0;
+  attendanceHistoryEmpty.hidden = records.length !== 0 || !state.sectionId || !state.subject;
+  downloadAttendanceButton.disabled = !state.sectionId || !state.subject;
+  attendanceHistoryBody.replaceChildren(...records.map((record) => {
+    const row = document.createElement("tr");
+    const values = [
+      formatAttendanceDate(record.date),
+      formatAttendanceTime(record.markedAt),
+      record.studentName,
+      record.email || "—",
+      record.subject
+    ];
+    for (const value of values) {
+      const cell = document.createElement("td");
+      cell.textContent = value;
+      row.append(cell);
+    }
+    const statusCell = document.createElement("td");
+    const status = document.createElement("span");
+    status.className = `attendance-status is-${record.status}`;
+    status.textContent = record.status === "present" ? "Present" : "Absent";
+    statusCell.append(status);
+    row.append(statusCell);
+    return row;
+  }));
+}
+
+function escapeCsv(value) {
+  let text = String(value == null ? "" : value);
+  if (/^[=+\-@\t\r]/.test(text)) text = `'${text}`;
+  return `"${text.replace(/"/g, '""')}"`;
+}
+
+downloadAttendanceButton.addEventListener("click", () => {
+  const section = state.sections.find((candidate) => candidate.id === state.sectionId);
+  if (!section || !state.subject) return;
+  const rows = [
+    ["Date", "Time", "Section", "Subject", "Student name", "Email", "Status"],
+    ...state.attendanceRecords.map((record) => [
+      formatAttendanceDate(record.date),
+      formatAttendanceTime(record.markedAt),
+      record.section,
+      record.subject,
+      record.studentName,
+      record.email,
+      record.status === "present" ? "Present" : "Absent"
+    ])
+  ];
+  const csv = `\uFEFF${rows.map((row) => row.map(escapeCsv).join(",")).join("\r\n")}`;
+  const blobUrl = URL.createObjectURL(new Blob([csv], { type: "text/csv;charset=utf-8" }));
+  const link = document.createElement("a");
+  link.href = blobUrl;
+  link.download = `${section.title}-${state.subject}-attendance.csv`
+    .replace(/[<>:"/\\|?*\u0000-\u001f]/g, "-");
+  document.body.append(link);
+  link.click();
+  link.remove();
+  setTimeout(() => URL.revokeObjectURL(blobUrl), 1000);
+});
 
 function renderStudentRow(student) {
   const row = document.createElement("div");
@@ -462,23 +825,35 @@ function renderStudentRow(student) {
   avatar.className = "avatar";
   avatar.setAttribute("aria-hidden", "true");
   avatar.textContent = student.name.split(" ").map((part) => part[0]).join("");
-  const name = document.createElement("span");
-  name.className = "student-name";
-  name.textContent = student.name;
+  const details = document.createElement("div");
+  details.className = "student-details";
+  if (state.editingStudentId === student.id) {
+    const editFields = document.createElement("div");
+    editFields.className = "student-edit-fields";
+    const nameInput = document.createElement("input");
+    nameInput.className = "text-input student-edit-input student-edit-name-input";
+    nameInput.type = "text";
+    nameInput.value = student.name;
+    nameInput.setAttribute("aria-label", "Student name");
+    const emailInput = document.createElement("input");
+    emailInput.className = "text-input student-edit-input student-edit-email-input";
+    emailInput.type = "email";
+    emailInput.value = student.email || "";
+    emailInput.placeholder = "Student email";
+    emailInput.setAttribute("aria-label", "Student email");
+    editFields.append(nameInput, emailInput);
+    details.append(editFields);
+  } else {
+    const name = document.createElement("span");
+    name.className = "student-name";
+    name.textContent = student.name;
+    const email = document.createElement("span");
+    email.className = "student-email";
+    email.textContent = student.email || "Email not added";
+    details.append(name, email);
+  }
   const actions = document.createElement("div");
   actions.className = "student-buttons";
-
-  if (state.editingStudentId === student.id) {
-    name.className = "student-name student-edit-name";
-    const editInput = document.createElement("input");
-    editInput.className = "text-input student-edit-input";
-    editInput.type = "text";
-    editInput.value = student.name;
-    editInput.setAttribute("aria-label", "Student name");
-    name.replaceChildren(editInput);
-  } else {
-    name.textContent = student.name;
-  }
 
   for (const [status, label, className] of [
     ["present", "Present", "button-present"],
@@ -509,10 +884,16 @@ function renderStudentRow(student) {
       }
       return;
     }
-    const input = row.querySelector(".student-edit-input");
-    const newName = input ? input.value.trim() : "";
+    const nameInput = row.querySelector(".student-edit-name-input");
+    const emailInput = row.querySelector(".student-edit-email-input");
+    const newName = nameInput ? nameInput.value.trim() : "";
+    const newEmail = emailInput ? emailInput.value.trim().toLowerCase() : "";
     if (!newName) {
       setStudentError("Enter a student name.");
+      return;
+    }
+    if (newEmail && !newEmail.includes("@")) {
+      setStudentError("Enter a valid student email.");
       return;
     }
     const section = state.sections.find((candidate) => candidate.id === state.sectionId);
@@ -523,8 +904,16 @@ function renderStudentRow(student) {
       setStudentError("That student is already in this section.");
       return;
     }
+    if (newEmail && state.sections.some((candidateSection) =>
+      candidateSection.students.some((candidate) =>
+        candidate.id !== student.id && String(candidate.email || "").toLowerCase() === newEmail
+      )
+    )) {
+      setStudentError("That email is already assigned to another student.");
+      return;
+    }
     section.students = section.students.map((candidate) =>
-      candidate.id === student.id ? { ...candidate, name: newName } : candidate
+      candidate.id === student.id ? { ...candidate, name: newName, email: newEmail } : candidate
     );
     state.editingStudentId = null;
     setStudentError();
@@ -548,7 +937,7 @@ function renderStudentRow(student) {
   });
   actions.append(deleteButton);
 
-  row.append(avatar, name, actions);
+  row.append(avatar, details, actions);
   return row;
 }
 
@@ -588,7 +977,12 @@ document.querySelector("#add-section-button").addEventListener("click", () => {
     setSectionListError("A section with that name already exists.");
     return;
   }
-  const section = { id: createSectionId(), title, students: [] };
+  const section = {
+    id: createSectionId(),
+    title,
+    geofence: { latitude: null, longitude: null, radiusMeters: 200 },
+    students: []
+  };
   state.sections.push(section);
   state.sectionId = section.id;
   state.subject = state.subjects[0] || null;
@@ -621,7 +1015,7 @@ document.querySelector("#save-section-name").addEventListener("click", () => {
 });
 
 function saveSubjects() {
-  localStorage.setItem(SUBJECTS_KEY, JSON.stringify(state.subjects));
+  queueAppDataSave();
 }
 
 function setSubjectError(message = "") {
@@ -664,7 +1058,24 @@ document.querySelector("#delete-subject-button").addEventListener("click", () =>
 });
 
 function saveSections() {
-  localStorage.setItem(SECTIONS_KEY, JSON.stringify(state.sections));
+  queueAppDataSave();
+}
+
+function queueAppDataSave() {
+  const body = JSON.stringify({
+    sections: state.sections,
+    subjects: state.subjects,
+    attendance: state.attendance
+  });
+  dataSaveQueue = dataSaveQueue.then(() => apiRequest("/api/data", {
+    method: "PUT",
+    body
+  })).then(() => {
+    showDatabaseError();
+    if (state.role === "teacher") void loadAttendanceHistory();
+  }).catch((error) => {
+    showDatabaseError(`Could not save app data: ${error.message}`);
+  });
 }
 
 function setStudentError(message = "") {
@@ -687,9 +1098,21 @@ document.querySelector("#add-student-button").addEventListener("click", () => {
     return;
   }
   const input = document.querySelector("#new-student");
+  const emailInput = document.querySelector("#new-student-email");
   const name = input.value.trim();
+  const email = emailInput.value.trim().toLowerCase();
   if (!name) {
     setStudentError("Enter a student name.");
+    return;
+  }
+  if (email && !email.includes("@")) {
+    setStudentError("Enter a valid student email.");
+    return;
+  }
+  if (email && state.sections.some((candidateSection) =>
+    candidateSection.students.some((student) => String(student.email || "").toLowerCase() === email)
+  )) {
+    setStudentError("That email is already assigned to another student.");
     return;
   }
   const section = state.sections.find((candidate) => candidate.id === state.sectionId);
@@ -697,8 +1120,9 @@ document.querySelector("#add-student-button").addEventListener("click", () => {
     setStudentError("That student is already in this section.");
     return;
   }
-  section.students.push({ id: createStudentId(name), name });
+  section.students.push({ id: createStudentId(name), name, email });
   input.value = "";
+  emailInput.value = "";
   state.editingStudentId = null;
   setStudentError();
   saveSections();
@@ -706,13 +1130,21 @@ document.querySelector("#add-student-button").addEventListener("click", () => {
 });
 
 function renderStudent() {
-  const demoSection = state.sections.find((section) => section.students.length);
-  const demoStudent = demoSection ? demoSection.students[0] : null;
-  const studentId = demoStudent ? demoStudent.id : state.name || "unassigned-student";
+  const linkedStudent = getStudentForAccount();
+  const linkedSection = linkedStudent
+    ? state.sections.find((section) => section.students.some((student) => student.id === linkedStudent.id))
+    : null;
+  document.querySelector("#student-section-label").textContent = linkedSection
+    ? linkedSection.title
+    : "No class linked";
+  const linkWarning = document.querySelector("#student-link-warning");
+  linkWarning.textContent = "Ask your teacher to add this account’s email to a class roster before checking in.";
+  linkWarning.hidden = Boolean(linkedStudent);
   subjectList.replaceChildren(...state.subjects.map((subject, index) => {
     const card = document.createElement("button");
     card.type = "button";
     card.className = "subject-card";
+    card.disabled = !linkedStudent;
     card.setAttribute("aria-pressed", String(state.subject === subject));
     const icon = document.createElement("span");
     icon.className = "card-icon";
@@ -723,14 +1155,15 @@ function renderStudent() {
     const title = document.createElement("strong");
     title.textContent = subject;
     const description = document.createElement("span");
-    description.textContent = demoSection ? demoSection.title : "No class roster is available";
+    description.textContent = linkedSection ? linkedSection.title : "No matching class roster";
     info.append(title, description);
     const status = document.createElement("span");
-    const attendance = getAttendance(studentId, subject);
+    const attendance = linkedStudent ? getAttendance(linkedStudent.id, subject) : "unmarked";
     status.className = `subject-state${attendance === "unmarked" ? "" : ` ${attendance}`}`;
     status.textContent = attendance === "unmarked" ? "Not marked" : attendance[0].toUpperCase() + attendance.slice(1);
     card.append(icon, info, status);
     card.addEventListener("click", () => {
+      if (!linkedStudent) return;
       state.subject = subject;
       checkinPanel.hidden = false;
       document.querySelector("#checkin-title").textContent = subject;
@@ -742,21 +1175,46 @@ function renderStudent() {
   }));
 }
 
+function getStudentForAccount() {
+  const email = String(state.email || "").trim().toLowerCase();
+  if (!email) return null;
+  for (const section of state.sections) {
+    const student = section.students.find((candidate) =>
+      String(candidate.email || "").trim().toLowerCase() === email
+    );
+    if (student) return student;
+  }
+  return null;
+}
+
 function setLocationMessage(message, type) {
   locationStatus.className = `location-status${type === "success" ? " is-success" : type === "error" ? " is-error" : ""}`;
   locationStatus.querySelector("span:last-child").textContent = message;
 }
 
-function markStudentPresent(source) {
-  const demoSection = state.sections.find((section) => section.students.length);
-  const demoStudent = demoSection ? demoSection.students[0] : null;
-  const studentId = demoStudent ? demoStudent.id : state.name || "unassigned-student";
-  state.attendance[attendanceKey(studentId, state.subject)] = "present";
-  setLocationMessage(source, "success");
-  renderStudent();
+async function markStudentPresent(source, coordinates = null) {
+  const student = getStudentForAccount();
+  if (!student) {
+    setLocationMessage("Ask your teacher to add this account’s email to a class roster.", "error");
+    return;
+  }
+  if (await setAttendance(student.id, state.subject, "present", coordinates)) {
+    setLocationMessage(source, "success");
+  } else {
+    setLocationMessage("Attendance could not be saved. Please try again.", "error");
+  }
 }
 
 function checkLocationAndCheckIn() {
+  const student = getStudentForAccount();
+  const section = student && state.sections.find((candidate) =>
+    candidate.students.some((rosterStudent) => rosterStudent.id === student.id)
+  );
+  const geofence = section && section.geofence;
+  if (!geofence || !Number.isFinite(geofence.latitude) || !Number.isFinite(geofence.longitude)) {
+    setLocationMessage("Your teacher has not set a check-in location for this section yet. You can still check in manually.", "error");
+    return;
+  }
   if (!navigator.geolocation) {
     setLocationMessage("Location isn’t available in this browser. You can still check in manually.", "error");
     return;
@@ -764,16 +1222,20 @@ function checkLocationAndCheckIn() {
 
   navigator.geolocation.getCurrentPosition(
     (position) => {
+      const coordinates = {
+        latitude: position.coords.latitude,
+        longitude: position.coords.longitude
+      };
       const distance = distanceInMeters(
-        position.coords.latitude,
-        position.coords.longitude,
-        GEOFENCE.latitude,
-        GEOFENCE.longitude
+        coordinates.latitude,
+        coordinates.longitude,
+        geofence.latitude,
+        geofence.longitude
       );
-      if (distance <= GEOFENCE.radiusMeters) {
-        markStudentPresent("You’re inside the demo zone. Marked present automatically.");
+      if (distance <= geofence.radiusMeters) {
+        markStudentPresent("You’re inside your section’s check-in area. Marked present automatically.", coordinates);
       } else {
-        setLocationMessage(`You’re about ${Math.round(distance)} m from the demo zone. You can still check in manually.`, "error");
+        setLocationMessage(`You’re about ${Math.round(distance)} m from your section’s check-in point. You can still check in manually.`, "error");
       }
     },
     (error) => {
@@ -806,4 +1268,8 @@ document.querySelector("#location-button").addEventListener("click", () => {
 
 document.querySelector("#manual-present-button").addEventListener("click", () => {
   markStudentPresent("Marked present manually.");
+});
+
+void initializeApp().catch((error) => {
+  showDatabaseError(`Could not connect to the database: ${error.message}`);
 });

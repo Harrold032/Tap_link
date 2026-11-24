@@ -2,8 +2,14 @@
   "name": "tap-link",
   "version": "1.0.0",
   "private": true,
+  "engines": {
+    "node": ">=22.13.0"
+  },
   "scripts": {
     "dev": "node server.js",
     "start": "node server.js"
+  },
+  "dependencies": {
+    "leaflet": "^1.9.4"
   }
 }

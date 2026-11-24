@@ -22,10 +22,14 @@ const SECTIONS_KEY = "tap-link-sections";
 function getSavedSections() {
   try {
     const saved = JSON.parse(localStorage.getItem(SECTIONS_KEY));
-    if (Array.isArray(saved) && saved.length) {
-      return SECTIONS.map((section) => {
-        const savedSection = saved.find((candidate) => candidate.id === section.id);
-        return savedSection ? { ...section, title: savedSection.title } : section;
+    if (Array.isArray(saved)) {
+      return saved.filter((candidate) => candidate && typeof candidate.id === "string").map((savedSection) => {
+        const defaultSection = SECTIONS.find((section) => section.id === savedSection.id);
+        return {
+          id: savedSection.id,
+          title: typeof savedSection.title === "string" ? savedSection.title : defaultSection ? defaultSection.title : "New section",
+          students: Array.isArray(savedSection.students) ? savedSection.students : defaultSection ? defaultSection.students : []
+        };
       });
     }
   } catch {
@@ -51,7 +55,10 @@ const state = {
   sections: getSavedSections(),
   sectionId: null,
   subject: null,
-  attendance: {}
+  attendance: {},
+  editingStudentId: null,
+  editingSectionId: null,
+  sectionMenuId: null
 };
 
 const ACCOUNTS_KEY = "tap-link-accounts";
@@ -66,10 +73,6 @@ function getAccounts() {
 
 function saveAccounts(accounts) {
   localStorage.setItem(ACCOUNTS_KEY, JSON.stringify(accounts));
-}
-
-function accountKey(role, name) {
-  return `${role}:${name.toLowerCase()}`;
 }
 
 async function hashPassword(password) {
@@ -89,24 +92,57 @@ function setAuthError(message = "") {
 
 function setAuthMode(mode) {
   state.authMode = mode;
+  document.querySelector("#recovery-form").hidden = true;
+  document.querySelector("#login-form").hidden = false;
+  document.querySelector(".auth-tabs").hidden = false;
   const creating = mode === "create";
+  const username = document.querySelector("#username");
+  const createFields = document.querySelector("#create-fields");
+  username.hidden = creating;
+  username.disabled = creating;
+  username.required = !creating;
+  document.querySelector("#username-label").hidden = creating;
+  createFields.hidden = !creating;
+  createFields.querySelectorAll("input").forEach((input) => {
+    input.disabled = !creating;
+  });
+  document.querySelector("#first-name").required = creating;
+  document.querySelector("#last-name").required = creating;
+  document.querySelector("#email").required = creating;
   document.querySelector("#sign-in-tab").classList.toggle("is-active", !creating);
   document.querySelector("#create-account-tab").classList.toggle("is-active", creating);
   document.querySelector("#sign-in-tab").setAttribute("aria-selected", String(!creating));
   document.querySelector("#create-account-tab").setAttribute("aria-selected", String(creating));
   document.querySelector("#auth-title").textContent = creating ? "Create your account" : "Sign in to continue";
   document.querySelector("#auth-description").textContent = creating
-    ? "Choose a role and set a password."
-    : "Use your name, role, and password.";
+    ? "Enter your details, choose a role, and set a password."
+    : "Sign in with your email address and password.";
   document.querySelector("#password").autocomplete = creating ? "new-password" : "current-password";
   document.querySelector("#confirm-password").hidden = !creating;
   document.querySelector("#confirm-password-label").hidden = !creating;
+  document.querySelector("#confirm-password").disabled = !creating;
+  document.querySelector("#confirm-password").required = creating;
+  document.querySelector("#forgot-password-button").hidden = creating;
   document.querySelector("#auth-submit").firstChild.textContent = creating ? "Create account " : "Sign in ";
   setAuthError();
 }
 
 document.querySelector("#sign-in-tab").addEventListener("click", () => setAuthMode("signin"));
 document.querySelector("#create-account-tab").addEventListener("click", () => setAuthMode("create"));
+document.querySelector("#forgot-password-button").addEventListener("click", () => {
+  const username = document.querySelector("#username").value.trim();
+  document.querySelector("#recovery-username").value = username;
+  document.querySelector("#recovery-email").value = username.includes("@") ? username : "";
+  document.querySelector("#login-form").hidden = true;
+  document.querySelector(".auth-tabs").hidden = true;
+  document.querySelector("#recovery-form").hidden = false;
+  document.querySelector("#auth-title").textContent = "Reset your password";
+  document.querySelector("#auth-description").textContent = "Verify your account details and choose a new password.";
+  document.querySelector("#recovery-message").hidden = true;
+  document.querySelector("#recovery-username").focus();
+});
+document.querySelector("#back-to-signin-button").addEventListener("click", () => setAuthMode("signin"));
+setAuthMode("signin");
 
 const views = {
   login: document.querySelector("#login-view"),
@@ -127,42 +163,64 @@ const locationStatus = document.querySelector("#location-status");
 document.querySelector("#login-form").addEventListener("submit", async (event) => {
   event.preventDefault();
   const formData = new FormData(event.currentTarget);
-  const role = String(formData.get("role"));
-  const name = String(formData.get("name")).trim();
   const password = String(formData.get("password"));
   const confirmPassword = String(formData.get("confirmPassword") || "");
 
-  if (!name) {
-    setAuthError("Enter your name.");
-    return;
-  }
   if (password.length < 6) {
     setAuthError("Password must be at least 6 characters.");
     return;
   }
 
   const accounts = getAccounts();
-  const key = accountKey(role, name);
   const passwordHash = await hashPassword(password);
+  let account;
 
   if (state.authMode === "create") {
+    const firstName = String(formData.get("firstName") || "").trim();
+    const middleName = String(formData.get("middleName") || "").trim();
+    const lastName = String(formData.get("lastName") || "").trim();
+    const extension = String(formData.get("extension") || "").trim();
+    const email = String(formData.get("email") || "").trim();
+    const role = String(formData.get("role") || "");
+    const name = [firstName, middleName, lastName, extension].filter(Boolean).join(" ");
+
+    if (!firstName || !lastName || !email || !["student", "teacher"].includes(role)) {
+      setAuthError("Enter your first name, last name, email, and account role.");
+      return;
+    }
     if (password !== confirmPassword) {
       setAuthError("Passwords do not match.");
       return;
     }
-    if (accounts[key]) {
-      setAuthError("An account with this name and role already exists.");
+    const normalizedEmail = email.toLowerCase();
+    const emailExists = Object.values(accounts).some((savedAccount) =>
+      String(savedAccount.email || savedAccount.username || "").trim().toLowerCase() === normalizedEmail
+    );
+    if (emailExists) {
+      setAuthError("An account with this email already exists.");
       return;
     }
-    accounts[key] = { name, role, passwordHash };
+    account = { username: normalizedEmail, email, firstName, middleName, lastName, extension, name, role, passwordHash };
+    accounts[`email:${normalizedEmail}`] = account;
     saveAccounts(accounts);
-  } else if (!accounts[key] || accounts[key].passwordHash !== passwordHash) {
-    setAuthError("Incorrect name, role, or password.");
-    return;
+  } else {
+    const username = String(formData.get("username") || "").trim().toLowerCase();
+    const matches = Object.values(accounts).filter((savedAccount) =>
+      String(savedAccount.username || savedAccount.email || savedAccount.name || "").trim().toLowerCase() === username
+    );
+    if (matches.length > 1) {
+      setAuthError("More than one account matches. Sign in with the account’s email address.");
+      return;
+    }
+    account = matches[0];
+    if (!account || account.passwordHash !== passwordHash) {
+      setAuthError("Incorrect username or password.");
+      return;
+    }
   }
 
-  state.role = role;
-  state.name = name;
+  state.role = account.role;
+  state.name = account.name;
   setAuthError();
 
   accountLabel.textContent = `${state.name} · ${state.role}`;
@@ -179,12 +237,55 @@ document.querySelector("#logout-button").addEventListener("click", () => {
   checkinPanel.hidden = true;
   rosterPanel.hidden = true;
   accountBar.hidden = true;
-  document.querySelector("#display-name").value = "Ava Patel";
+  document.querySelector("#username").value = "";
   document.querySelector("#password").value = "";
   document.querySelector("#confirm-password").value = "";
+  document.querySelector("#login-form").reset();
+  document.querySelector("#recovery-form").reset();
   document.querySelector('input[name="role"][value="student"]').checked = true;
   setAuthMode("signin");
   showView("login");
+});
+
+document.querySelector("#recovery-form").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const formData = new FormData(event.currentTarget);
+  const username = String(formData.get("username") || "").trim().toLowerCase();
+  const email = String(formData.get("email") || "").trim().toLowerCase();
+  const newPassword = String(formData.get("newPassword") || "");
+  const confirmPassword = String(formData.get("confirmPassword") || "");
+  const message = document.querySelector("#recovery-message");
+  message.classList.remove("auth-message-success");
+
+  if (newPassword.length < 6) {
+    message.textContent = "Password must be at least 6 characters.";
+    message.hidden = false;
+    return;
+  }
+  if (newPassword !== confirmPassword) {
+    message.textContent = "Passwords do not match.";
+    message.hidden = false;
+    return;
+  }
+
+  const accounts = getAccounts();
+  const matches = Object.entries(accounts).filter(([, account]) =>
+    String(account.username || account.email || "").trim().toLowerCase() === username &&
+    String(account.email || "").trim().toLowerCase() === email
+  );
+  if (matches.length !== 1) {
+    message.textContent = "We couldn’t verify that username and email in this browser.";
+    message.hidden = false;
+    return;
+  }
+
+  const [key, account] = matches[0];
+  account.passwordHash = await hashPassword(newPassword);
+  accounts[key] = account;
+  saveAccounts(accounts);
+  message.textContent = "Password updated. Return to sign in with your new password.";
+  message.classList.add("auth-message-success");
+  message.hidden = false;
 });
 
 function showView(name) {
@@ -209,10 +310,12 @@ function setAttendance(studentId, subject, status) {
 
 function renderTeacher() {
   sectionList.replaceChildren(...state.sections.map((section) => {
-    const card = document.createElement("button");
-    card.type = "button";
-    card.className = "section-card";
-    card.setAttribute("aria-pressed", String(state.sectionId === section.id));
+    const card = document.createElement("article");
+    card.className = `section-card${state.sectionId === section.id ? " is-selected" : ""}`;
+    const openButton = document.createElement("button");
+    openButton.type = "button";
+    openButton.className = "section-open";
+    openButton.setAttribute("aria-pressed", String(state.sectionId === section.id));
     const icon = document.createElement("span");
     icon.className = "card-icon";
     icon.setAttribute("aria-hidden", "true");
@@ -228,19 +331,114 @@ function renderTeacher() {
     arrow.className = "card-arrow";
     arrow.setAttribute("aria-hidden", "true");
     arrow.textContent = "→";
-    card.append(icon, info, arrow);
-    card.addEventListener("click", () => {
+    openButton.append(icon, info, arrow);
+    openButton.addEventListener("click", () => {
       state.sectionId = section.id;
       document.querySelector("#section-name").value = section.title;
       setSectionNameError();
+      state.sectionMenuId = null;
       if (!state.subject || !state.subjects.includes(state.subject)) {
         state.subject = state.subjects[0] || null;
       }
       renderTeacher();
     });
+
+    const menuButton = document.createElement("button");
+    menuButton.type = "button";
+    menuButton.className = "section-menu-toggle";
+    menuButton.setAttribute("aria-label", `Options for ${section.title}`);
+    menuButton.setAttribute("aria-expanded", String(state.sectionMenuId === section.id));
+    menuButton.textContent = "⋮";
+    menuButton.addEventListener("click", () => {
+      state.sectionMenuId = state.sectionMenuId === section.id ? null : section.id;
+      renderTeacher();
+    });
+
+    const menu = document.createElement("div");
+    menu.className = "section-menu";
+    menu.hidden = state.sectionMenuId !== section.id;
+    const editButton = document.createElement("button");
+    editButton.type = "button";
+    editButton.textContent = "Edit";
+    editButton.addEventListener("click", () => {
+      state.editingSectionId = section.id;
+      state.sectionMenuId = null;
+      renderTeacher();
+      const input = sectionList.querySelector(".section-edit-input");
+      if (input) {
+        input.focus();
+        input.select();
+      }
+    });
+    const deleteButton = document.createElement("button");
+    deleteButton.type = "button";
+    deleteButton.className = "section-delete-option";
+    deleteButton.textContent = "Delete";
+    deleteButton.addEventListener("click", () => {
+      if (!window.confirm(`Delete "${section.title}" and its ${section.students.length} students?`)) return;
+      state.sections = state.sections.filter((candidate) => candidate.id !== section.id);
+      if (state.sectionId === section.id) {
+        state.sectionId = null;
+        state.editingStudentId = null;
+      }
+      if (state.editingSectionId === section.id) state.editingSectionId = null;
+      state.sectionMenuId = null;
+      saveSections();
+      renderTeacher();
+      renderStudent();
+    });
+    menu.append(editButton, deleteButton);
+    card.append(openButton, menuButton, menu);
+
+    if (state.editingSectionId === section.id) {
+      const editor = document.createElement("div");
+      editor.className = "section-inline-editor";
+      const input = document.createElement("input");
+      input.className = "text-input section-edit-input";
+      input.type = "text";
+      input.value = section.title;
+      input.setAttribute("aria-label", `Edit ${section.title} name`);
+      const error = document.createElement("span");
+      error.className = "section-inline-error";
+      error.setAttribute("role", "alert");
+      const saveButton = document.createElement("button");
+      saveButton.type = "button";
+      saveButton.className = "button button-primary";
+      saveButton.textContent = "Save";
+      saveButton.addEventListener("click", () => {
+        const title = input.value.trim();
+        if (!title) {
+          error.textContent = "Enter a section name.";
+          return;
+        }
+        if (state.sections.some((candidate) =>
+          candidate.id !== section.id && candidate.title.toLowerCase() === title.toLowerCase()
+        )) {
+          error.textContent = "A section with that name already exists.";
+          return;
+        }
+        state.sections = state.sections.map((candidate) =>
+          candidate.id === section.id ? { ...candidate, title } : candidate
+        );
+        state.editingSectionId = null;
+        saveSections();
+        renderTeacher();
+      });
+      const cancelButton = document.createElement("button");
+      cancelButton.type = "button";
+      cancelButton.className = "button button-quiet";
+      cancelButton.textContent = "Cancel";
+      cancelButton.addEventListener("click", () => {
+        state.editingSectionId = null;
+        renderTeacher();
+      });
+      editor.append(input, saveButton, cancelButton, error);
+      card.append(editor);
+    }
     return card;
   }));
 
+  const selectedSection = state.sections.find((candidate) => candidate.id === state.sectionId);
   teacherSubject.replaceChildren(...state.subjects.map((subject) => {
     const option = document.createElement("option");
     option.value = subject;
@@ -248,10 +446,10 @@ function renderTeacher() {
     option.selected = state.subject === subject;
     return option;
   }));
-  rosterPanel.hidden = !state.sectionId;
-  if (!state.sectionId) return;
+  rosterPanel.hidden = !selectedSection;
+  if (!selectedSection) return;
 
-  const section = state.sections.find((candidate) => candidate.id === state.sectionId);
+  const section = selectedSection;
   rosterTitle.textContent = section.title;
   document.querySelector("#section-name").value = section.title;
   studentRoster.replaceChildren(...section.students.map((student) => renderStudentRow(student)));
@@ -270,6 +468,18 @@ function renderStudentRow(student) {
   const actions = document.createElement("div");
   actions.className = "student-buttons";
 
+  if (state.editingStudentId === student.id) {
+    name.className = "student-name student-edit-name";
+    const editInput = document.createElement("input");
+    editInput.className = "text-input student-edit-input";
+    editInput.type = "text";
+    editInput.value = student.name;
+    editInput.setAttribute("aria-label", "Student name");
+    name.replaceChildren(editInput);
+  } else {
+    name.textContent = student.name;
+  }
+
   for (const [status, label, className] of [
     ["present", "Present", "button-present"],
     ["absent", "Absent", "button-absent"]
@@ -282,6 +492,62 @@ function renderStudentRow(student) {
     button.addEventListener("click", () => setAttendance(student.id, state.subject, status));
     actions.append(button);
   }
+
+  const editButton = document.createElement("button");
+  editButton.type = "button";
+  editButton.className = "button button-secondary";
+  editButton.textContent = state.editingStudentId === student.id ? "Save" : "Edit";
+  editButton.addEventListener("click", () => {
+    if (state.editingStudentId !== student.id) {
+      state.editingStudentId = student.id;
+      setStudentError();
+      renderTeacher();
+      const input = studentRoster.querySelector(".student-edit-input");
+      if (input) {
+        input.focus();
+        input.select();
+      }
+      return;
+    }
+    const input = row.querySelector(".student-edit-input");
+    const newName = input ? input.value.trim() : "";
+    if (!newName) {
+      setStudentError("Enter a student name.");
+      return;
+    }
+    const section = state.sections.find((candidate) => candidate.id === state.sectionId);
+    if (section.students.some((candidate) =>
+      candidate.id !== student.id &&
+      candidate.name.toLowerCase() === newName.toLowerCase()
+    )) {
+      setStudentError("That student is already in this section.");
+      return;
+    }
+    section.students = section.students.map((candidate) =>
+      candidate.id === student.id ? { ...candidate, name: newName } : candidate
+    );
+    state.editingStudentId = null;
+    setStudentError();
+    saveSections();
+    renderTeacher();
+  });
+  actions.append(editButton);
+
+  const deleteButton = document.createElement("button");
+  deleteButton.type = "button";
+  deleteButton.className = "button button-absent";
+  deleteButton.textContent = "Delete";
+  deleteButton.addEventListener("click", () => {
+    if (!window.confirm(`Delete ${student.name} from this section?`)) return;
+    const section = state.sections.find((candidate) => candidate.id === state.sectionId);
+    section.students = section.students.filter((candidate) => candidate.id !== student.id);
+    if (state.editingStudentId === student.id) state.editingStudentId = null;
+    saveSections();
+    setStudentError();
+    renderTeacher();
+  });
+  actions.append(deleteButton);
+
   row.append(avatar, name, actions);
   return row;
 }
@@ -297,6 +563,45 @@ function setSectionNameError(message = "") {
   error.hidden = !message;
 }
 
+function setSectionListError(message = "") {
+  const error = document.querySelector("#section-list-error");
+  error.textContent = message;
+  error.hidden = !message;
+}
+
+function createSectionId() {
+  let id;
+  do {
+    id = `section-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
+  } while (state.sections.some((section) => section.id === id));
+  return id;
+}
+
+document.querySelector("#add-section-button").addEventListener("click", () => {
+  const input = document.querySelector("#new-section");
+  const title = input.value.trim();
+  if (!title) {
+    setSectionListError("Enter a section name.");
+    return;
+  }
+  if (state.sections.some((section) => section.title.toLowerCase() === title.toLowerCase())) {
+    setSectionListError("A section with that name already exists.");
+    return;
+  }
+  const section = { id: createSectionId(), title, students: [] };
+  state.sections.push(section);
+  state.sectionId = section.id;
+  state.subject = state.subjects[0] || null;
+  state.editingStudentId = null;
+  state.editingSectionId = null;
+  state.sectionMenuId = null;
+  input.value = "";
+  setSectionListError();
+  saveSections();
+  renderTeacher();
+  renderStudent();
+});
+
 document.querySelector("#save-section-name").addEventListener("click", () => {
   if (!state.sectionId) {
     setSectionNameError("Select a section first.");
@@ -310,9 +615,7 @@ document.querySelector("#save-section-name").addEventListener("click", () => {
   state.sections = state.sections.map((section) =>
     section.id === state.sectionId ? { ...section, title: name } : section
   );
-  localStorage.setItem(SECTIONS_KEY, JSON.stringify(
-    state.sections.map((section) => ({ id: section.id, title: section.title }))
-  ));
+  saveSections();
   setSectionNameError();
   renderTeacher();
 });
@@ -360,8 +663,52 @@ document.querySelector("#delete-subject-button").addEventListener("click", () =>
   renderStudent();
 });
 
+function saveSections() {
+  localStorage.setItem(SECTIONS_KEY, JSON.stringify(state.sections));
+}
+
+function setStudentError(message = "") {
+  const error = document.querySelector("#student-error");
+  error.textContent = message;
+  error.hidden = !message;
+}
+
+function createStudentId(name) {
+  const base = name
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-|-$/g, "") || "student";
+  return `${base}-${Date.now().toString(36)}`;
+}
+
+document.querySelector("#add-student-button").addEventListener("click", () => {
+  if (!state.sectionId) {
+    setStudentError("Select a section first.");
+    return;
+  }
+  const input = document.querySelector("#new-student");
+  const name = input.value.trim();
+  if (!name) {
+    setStudentError("Enter a student name.");
+    return;
+  }
+  const section = state.sections.find((candidate) => candidate.id === state.sectionId);
+  if (section.students.some((student) => student.name.toLowerCase() === name.toLowerCase())) {
+    setStudentError("That student is already in this section.");
+    return;
+  }
+  section.students.push({ id: createStudentId(name), name });
+  input.value = "";
+  state.editingStudentId = null;
+  setStudentError();
+  saveSections();
+  renderTeacher();
+});
+
 function renderStudent() {
-  const demoStudent = state.sections[0].students[0];
+  const demoSection = state.sections.find((section) => section.students.length);
+  const demoStudent = demoSection ? demoSection.students[0] : null;
+  const studentId = demoStudent ? demoStudent.id : state.name || "unassigned-student";
   subjectList.replaceChildren(...state.subjects.map((subject, index) => {
     const card = document.createElement("button");
     card.type = "button";
@@ -376,10 +723,10 @@ function renderStudent() {
     const title = document.createElement("strong");
     title.textContent = subject;
     const description = document.createElement("span");
-    description.textContent = "Grade 10 · Section A";
+    description.textContent = demoSection ? demoSection.title : "No class roster is available";
     info.append(title, description);
     const status = document.createElement("span");
-    const attendance = getAttendance(demoStudent.id, subject);
+    const attendance = getAttendance(studentId, subject);
     status.className = `subject-state${attendance === "unmarked" ? "" : ` ${attendance}`}`;
     status.textContent = attendance === "unmarked" ? "Not marked" : attendance[0].toUpperCase() + attendance.slice(1);
     card.append(icon, info, status);
@@ -401,8 +748,10 @@ function setLocationMessage(message, type) {
 }
 
 function markStudentPresent(source) {
-  const demoStudent = state.sections[0].students[0];
-  state.attendance[attendanceKey(demoStudent.id, state.subject)] = "present";
+  const demoSection = state.sections.find((section) => section.students.length);
+  const demoStudent = demoSection ? demoSection.students[0] : null;
+  const studentId = demoStudent ? demoStudent.id : state.name || "unassigned-student";
+  state.attendance[attendanceKey(studentId, state.subject)] = "present";
   setLocationMessage(source, "success");
   renderStudent();
 }

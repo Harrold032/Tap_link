@@ -33,7 +33,7 @@
           </div>
         </div>
 
-        <form id="login-form" class="login-card">
+        <section class="login-card" aria-labelledby="auth-title">
           <div class="card-heading">
             <span class="eyebrow">WELCOME TO TAP LINK</span>
             <h2 id="auth-title">Sign in to continue</h2>
@@ -43,29 +43,68 @@
             <button id="sign-in-tab" class="auth-tab is-active" type="button" role="tab" aria-selected="true">Sign in</button>
             <button id="create-account-tab" class="auth-tab" type="button" role="tab" aria-selected="false">Create account</button>
           </div>
-          <fieldset class="role-picker">
-            <legend>I’m a</legend>
-            <label class="role-option">
-              <input type="radio" name="role" value="student" checked>
-              <span class="role-icon" aria-hidden="true">♧</span>
-              <span>Student</span>
-            </label>
-            <label class="role-option">
-              <input type="radio" name="role" value="teacher">
-              <span class="role-icon" aria-hidden="true">▤</span>
-              <span>Teacher</span>
-            </label>
-          </fieldset>
-          <label class="field-label" for="display-name">Your name</label>
-          <input id="display-name" class="text-input" name="name" autocomplete="name" value="Ava Patel" required>
-          <label class="field-label" for="password">Password</label>
-          <input id="password" class="text-input" name="password" type="password" autocomplete="current-password" minlength="6" required>
-          <label id="confirm-password-label" class="field-label" for="confirm-password" hidden>Confirm password</label>
-          <input id="confirm-password" class="text-input" name="confirmPassword" type="password" autocomplete="new-password" minlength="6" hidden>
-          <p id="auth-error" class="auth-error" role="alert" hidden></p>
-          <button id="auth-submit" class="button button-primary button-full" type="submit">Sign in <span aria-hidden="true">→</span></button>
-          <p class="demo-hint">Create a separate account for your student or teacher role.</p>
-        </form>
+          <form id="login-form">
+            <label id="username-label" class="field-label" for="username">Username</label>
+            <input id="username" class="text-input" name="username" autocomplete="username" placeholder="Enter your email address" required>
+            <div id="create-fields" hidden>
+              <fieldset class="role-picker">
+                <legend>I’m a</legend>
+                <label class="role-option">
+                  <input type="radio" name="role" value="student" checked>
+                  <span class="role-icon" aria-hidden="true">♧</span>
+                  <span>Student</span>
+                </label>
+                <label class="role-option">
+                  <input type="radio" name="role" value="teacher">
+                  <span class="role-icon" aria-hidden="true">▤</span>
+                  <span>Teacher</span>
+                </label>
+              </fieldset>
+              <div class="name-fields">
+                <div class="name-field">
+                  <label class="field-label" for="first-name">First name</label>
+                  <input id="first-name" class="text-input" name="firstName" autocomplete="given-name" required disabled>
+                </div>
+                <div class="name-field">
+                  <label class="field-label" for="middle-name">Middle name</label>
+                  <input id="middle-name" class="text-input" name="middleName" autocomplete="additional-name" disabled>
+                </div>
+                <div class="name-field">
+                  <label class="field-label" for="last-name">Last name</label>
+                  <input id="last-name" class="text-input" name="lastName" autocomplete="family-name" required disabled>
+                </div>
+                <div class="name-field">
+                  <label class="field-label" for="name-extension">Extension (Jr., III, etc.)</label>
+                  <input id="name-extension" class="text-input" name="extension" autocomplete="honorific-suffix" disabled>
+                </div>
+              </div>
+              <label class="field-label" for="email">Email</label>
+              <input id="email" class="text-input" name="email" type="email" autocomplete="email" placeholder="you@example.com" required disabled>
+            </div>
+            <label class="field-label" for="password">Password</label>
+            <input id="password" class="text-input" name="password" type="password" autocomplete="current-password" minlength="6" required>
+            <label id="confirm-password-label" class="field-label" for="confirm-password" hidden>Confirm password</label>
+            <input id="confirm-password" class="text-input" name="confirmPassword" type="password" autocomplete="new-password" minlength="6" hidden disabled>
+            <p id="auth-error" class="auth-error" role="alert" hidden></p>
+            <button id="auth-submit" class="button button-primary button-full" type="submit">Sign in <span aria-hidden="true">→</span></button>
+            <button id="forgot-password-button" class="forgot-password-button" type="button">Forgot password?</button>
+            <p class="demo-hint">Use your email address as your username.</p>
+          </form>
+          <form id="recovery-form" hidden>
+            <label class="field-label" for="recovery-username">Username</label>
+            <input id="recovery-username" class="text-input" name="username" autocomplete="username" required>
+            <label class="field-label" for="recovery-email">Email</label>
+            <input id="recovery-email" class="text-input" name="email" type="email" autocomplete="email" required>
+            <label class="field-label" for="new-password">New password</label>
+            <input id="new-password" class="text-input" name="newPassword" type="password" autocomplete="new-password" minlength="6" required>
+            <label class="field-label" for="recovery-confirm-password">Confirm new password</label>
+            <input id="recovery-confirm-password" class="text-input" name="confirmPassword" type="password" autocomplete="new-password" minlength="6" required>
+            <p id="recovery-message" class="auth-error" role="status" hidden></p>
+            <p class="demo-hint">Demo recovery only checks the account saved in this browser. It does not send an email.</p>
+            <button class="button button-primary button-full" type="submit">Reset password</button>
+            <button id="back-to-signin-button" class="forgot-password-button" type="button">Back to sign in</button>
+          </form>
+        </section>
       </section>
 
       <section id="teacher-view" class="dashboard" hidden>
@@ -77,6 +116,14 @@
           </div>
           <div class="date-chip"><span class="status-dot"></span> Today’s attendance</div>
         </div>
+        <div class="section-create">
+          <label class="section-create-wrap">
+            <span class="visually-hidden">New section name</span>
+            <input id="new-section" class="text-input" type="text" placeholder="New section name">
+          </label>
+          <button id="add-section-button" class="button button-primary" type="button">Add section</button>
+        </div>
+        <p id="section-list-error" class="auth-error" role="alert" hidden></p>
         <div id="section-list" class="section-grid" aria-label="Class sections"></div>
         <section id="roster-panel" class="roster-panel" hidden>
           <div class="roster-heading">
@@ -107,6 +154,14 @@
             <button id="add-subject-button" class="button button-primary" type="button">Add subject</button>
           </div>
           <p id="subject-error" class="auth-error" role="alert" hidden></p>
+          <div class="student-manager">
+            <label class="student-add-wrap">
+              <span class="visually-hidden">New student name</span>
+              <input id="new-student" class="text-input" type="text" placeholder="Student name">
+            </label>
+            <button id="add-student-button" class="button button-primary" type="button">Add student</button>
+          </div>
+          <p id="student-error" class="auth-error" role="alert" hidden></p>
           <div id="student-roster" class="student-roster"></div>
         </section>
       </section>

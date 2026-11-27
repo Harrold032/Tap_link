@@ -56,6 +56,9 @@ database.exec(`
     role TEXT NOT NULL CHECK (role IN ('student', 'teacher')),
     password_hash TEXT NOT NULL
   );
+  CREATE TABLE IF NOT EXISTS administrators (
+    account_id INTEGER PRIMARY KEY REFERENCES accounts(id) ON DELETE CASCADE
+  );
   CREATE TABLE IF NOT EXISTS sessions (
     token_hash TEXT PRIMARY KEY,
     account_id INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
@@ -67,7 +70,8 @@ database.exec(`
     title TEXT NOT NULL,
     geofence_latitude REAL,
     geofence_longitude REAL,
-    geofence_radius_meters INTEGER NOT NULL DEFAULT 200
+    geofence_radius_meters INTEGER NOT NULL DEFAULT 200,
+    class_code TEXT
   );
   CREATE TABLE IF NOT EXISTS students (
     id TEXT PRIMARY KEY,
@@ -110,6 +114,24 @@ if (!sectionColumns.some((column) => column.name === "geofence_longitude")) {
 if (!sectionColumns.some((column) => column.name === "geofence_radius_meters")) {
   database.exec("ALTER TABLE sections ADD COLUMN geofence_radius_meters INTEGER NOT NULL DEFAULT 200");
 }
+if (!sectionColumns.some((column) => column.name === "class_code")) {
+  database.exec("ALTER TABLE sections ADD COLUMN class_code TEXT");
+}
+
+function createClassCode(reservedCodes = new Set()) {
+  const alphabet = "23456789ABCDEFGHJKLMNPQRSTUVWXYZ";
+  let code;
+  do {
+    code = Array.from({ length: 8 }, () => alphabet[crypto.randomInt(alphabet.length)]).join("");
+  } while (reservedCodes.has(code)
+    || database.prepare("SELECT 1 FROM sections WHERE class_code = ?").get(code));
+  return code;
+}
+
+for (const section of database.prepare("SELECT id FROM sections WHERE class_code IS NULL OR class_code = ''").all()) {
+  database.prepare("UPDATE sections SET class_code = ? WHERE id = ?").run(createClassCode(), section.id);
+}
+database.exec("CREATE UNIQUE INDEX IF NOT EXISTS sections_class_code ON sections(class_code)");
 
 function schoolDate(date = new Date()) {
   const parts = new Intl.DateTimeFormat("en", {
@@ -171,13 +193,14 @@ if (database.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name 
 if (!database.prepare("SELECT 1 FROM app_migrations WHERE name = 'initial-seed'").get()) {
   if (database.prepare("SELECT COUNT(*) AS count FROM sections").get().count === 0) {
     const insertSection = database.prepare(`
-      INSERT INTO sections (id, title, geofence_latitude, geofence_longitude, geofence_radius_meters)
-      VALUES (?, ?, ?, ?, ?)
+      INSERT INTO sections
+        (id, title, geofence_latitude, geofence_longitude, geofence_radius_meters, class_code)
+      VALUES (?, ?, ?, ?, ?, ?)
     `);
     const insertStudent = database.prepare("INSERT INTO students (id, section_id, name) VALUES (?, ?, ?)");
     for (const section of defaultSections) {
       insertSection.run(section.id, section.title, defaultGeofence.latitude, defaultGeofence.longitude,
-        defaultGeofence.radiusMeters);
+        defaultGeofence.radiusMeters, createClassCode());
       for (const student of section.students) insertStudent.run(student.id, section.id, student.name);
     }
   }
@@ -301,8 +324,10 @@ function getSessionAccount(request) {
   const session = database.prepare(`
     SELECT accounts.id, accounts.username, accounts.email, accounts.first_name AS firstName,
       accounts.middle_name AS middleName, accounts.last_name AS lastName,
-      accounts.extension, accounts.name, accounts.role
+      accounts.extension, accounts.name,
+      CASE WHEN administrators.account_id IS NULL THEN accounts.role ELSE 'administrator' END AS role
     FROM sessions JOIN accounts ON accounts.id = sessions.account_id
+    LEFT JOIN administrators ON administrators.account_id = accounts.id
     WHERE sessions.token_hash = ? AND sessions.expires_at > ?
   `).get(tokenHash, Date.now());
   return session || null;
@@ -364,13 +389,65 @@ async function verifyPassword(password, storedHash) {
   return false;
 }
 
+async function ensureDemoAccounts() {
+  const demos = [
+    {
+      username: "demo.teacher@taplink.local",
+      email: "demo.teacher@taplink.local",
+      firstName: "Demo",
+      middleName: "",
+      lastName: "Teacher",
+      extension: "",
+      name: "Demo Teacher",
+      role: "teacher",
+      password: "teacher"
+    },
+    {
+      username: "demo.student@taplink.local",
+      email: "demo.student@taplink.local",
+      firstName: "Demo",
+      middleName: "",
+      lastName: "Student",
+      extension: "",
+      name: "Demo Student",
+      role: "student",
+      password: "student"
+    }
+  ];
+
+  for (const demo of demos) {
+    const existing = database.prepare("SELECT id FROM accounts WHERE username = ?").get(demo.username);
+    const passwordHash = await createPasswordHash(demo.password);
+    if (existing) {
+      database.prepare(`
+        UPDATE accounts
+        SET email = ?, first_name = ?, middle_name = ?, last_name = ?, extension = ?, name = ?, role = ?, password_hash = ?
+        WHERE id = ?
+      `).run(demo.email, demo.firstName, demo.middleName, demo.lastName, demo.extension,
+        demo.name, demo.role, passwordHash, existing.id);
+    } else {
+      database.prepare(`
+        INSERT INTO accounts
+          (username, email, first_name, middle_name, last_name, extension, name, role, password_hash)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+      `).run(demo.username, demo.email, demo.firstName, demo.middleName, demo.lastName,
+        demo.extension, demo.name, demo.role, passwordHash);
+    }
+  }
+
+  database.prepare("UPDATE students SET email = ? WHERE id = ?")
+    .run("demo.student@taplink.local", "ava-patel");
+}
+
 function loadAppData() {
   const sections = database.prepare(`
-    SELECT id, title, geofence_latitude, geofence_longitude, geofence_radius_meters
+    SELECT id, title, class_code AS classCode, geofence_latitude, geofence_longitude,
+      geofence_radius_meters
     FROM sections ORDER BY rowid
   `).all().map((section) => ({
     id: section.id,
     title: section.title,
+    classCode: section.classCode,
     geofence: {
       latitude: section.geofence_latitude,
       longitude: section.geofence_longitude,
@@ -469,18 +546,48 @@ function validateAppData(value) {
   return { sectionRows, studentRows, subjectRows, attendanceRows };
 }
 
+function sectionRowsWithCodes(sectionRows) {
+  const existingCodes = new Map(database.prepare("SELECT id, class_code FROM sections").all()
+    .map((section) => [section.id, section.class_code]));
+  const reservedCodes = new Set(sectionRows
+    .map(([id]) => existingCodes.get(id))
+    .filter(Boolean));
+  return sectionRows.map((row) => {
+    const code = existingCodes.get(row[0]) || createClassCode(reservedCodes);
+    reservedCodes.add(code);
+    return [...row, code];
+  });
+}
+
 function replaceAppData(data) {
   database.exec("BEGIN IMMEDIATE");
   try {
+    const sectionIds = new Set(data.sectionRows.map(([id]) => id));
+    const studentIds = new Set(data.studentRows.map(([id]) => id));
+    const studentEmails = new Set(data.studentRows.map(([, , , email]) => email.toLowerCase()).filter(Boolean));
+    const accountStudents = database.prepare(`
+      SELECT students.id, students.section_id, students.name, students.email
+      FROM students JOIN accounts ON lower(accounts.email) = lower(students.email)
+      WHERE accounts.role = 'student' AND students.email <> ''
+    `).all();
+    for (const student of accountStudents) {
+      const email = student.email.toLowerCase();
+      if (sectionIds.has(student.section_id) && !studentIds.has(student.id) && !studentEmails.has(email)) {
+        data.studentRows.push([student.id, student.section_id, student.name, student.email]);
+        studentIds.add(student.id);
+        studentEmails.add(email);
+      }
+    }
+    const sectionRows = sectionRowsWithCodes(data.sectionRows);
     database.exec("DELETE FROM students; DELETE FROM sections; DELETE FROM subjects;");
     const insertSection = database.prepare(`
       INSERT INTO sections
-        (id, title, geofence_latitude, geofence_longitude, geofence_radius_meters)
-      VALUES (?, ?, ?, ?, ?)
+        (id, title, geofence_latitude, geofence_longitude, geofence_radius_meters, class_code)
+      VALUES (?, ?, ?, ?, ?, ?)
     `);
     const insertStudent = database.prepare("INSERT INTO students (id, section_id, name, email) VALUES (?, ?, ?, ?)");
     const insertSubject = database.prepare("INSERT INTO subjects (name) VALUES (?)");
-    for (const row of data.sectionRows) insertSection.run(...row);
+    for (const row of sectionRows) insertSection.run(...row);
     for (const row of data.studentRows) insertStudent.run(...row);
     for (const row of data.subjectRows) insertSubject.run(...row);
     database.exec("COMMIT");
@@ -539,11 +646,12 @@ function migrateLegacyData(value) {
     `);
     for (const row of accountRows) insertAccount.run(...row);
     if (data) {
+      const sectionRows = sectionRowsWithCodes(data.sectionRows);
       database.exec("DELETE FROM students; DELETE FROM sections; DELETE FROM subjects;");
       const insertSection = database.prepare(`
         INSERT INTO sections
-          (id, title, geofence_latitude, geofence_longitude, geofence_radius_meters)
-        VALUES (?, ?, ?, ?, ?)
+          (id, title, geofence_latitude, geofence_longitude, geofence_radius_meters, class_code)
+        VALUES (?, ?, ?, ?, ?, ?)
       `);
       const insertStudent = database.prepare("INSERT INTO students (id, section_id, name, email) VALUES (?, ?, ?, ?)");
       const insertSubject = database.prepare("INSERT INTO subjects (name) VALUES (?)");
@@ -557,7 +665,7 @@ function migrateLegacyData(value) {
           section_id = excluded.section_id, section_title = excluded.section_title,
           student_name = excluded.student_name, student_email = excluded.student_email
       `);
-      for (const row of data.sectionRows) insertSection.run(...row);
+      for (const row of sectionRows) insertSection.run(...row);
       for (const row of data.studentRows) insertStudent.run(...row);
       for (const row of data.subjectRows) insertSubject.run(...row);
       const studentsById = new Map(data.studentRows.map((row) => [row[0], row]));
@@ -608,12 +716,15 @@ async function handleApi(request, response, pathname) {
     const name = [firstName, middleName, lastName, extension].filter(Boolean).join(" ");
     const passwordHash = await createPasswordHash(password);
     let result;
+    database.exec("BEGIN IMMEDIATE");
     try {
       result = database.prepare(`
         INSERT INTO accounts (username, email, first_name, middle_name, last_name, extension, name, role, password_hash)
         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
       `).run(email, email, firstName, middleName, lastName, extension, name, role, passwordHash);
+      database.exec("COMMIT");
     } catch (error) {
+      database.exec("ROLLBACK");
       if (error.errcode === 2067) {
         throw new HttpError(409, "An account with this email already exists.");
       }
@@ -621,7 +732,10 @@ async function handleApi(request, response, pathname) {
     }
     const account = database.prepare(`
       SELECT id, username, email, first_name AS firstName, middle_name AS middleName,
-        last_name AS lastName, extension, name, role FROM accounts WHERE id = ?
+        last_name AS lastName, extension, name,
+        CASE WHEN administrators.account_id IS NULL THEN accounts.role ELSE 'administrator' END AS role
+      FROM accounts LEFT JOIN administrators ON administrators.account_id = accounts.id
+      WHERE accounts.id = ?
     `).get(Number(result.lastInsertRowid));
     const headers = setSession(response, request, account);
     return sendJson(response, 201, { account: publicAccount(account) }, headers);
@@ -633,8 +747,11 @@ async function handleApi(request, response, pathname) {
     const password = typeof body.password === "string" ? body.password : "";
     const account = database.prepare(`
       SELECT id, username, email, first_name AS firstName, middle_name AS middleName,
-        last_name AS lastName, extension, name, role, password_hash AS passwordHash
-      FROM accounts WHERE username = ?
+        last_name AS lastName, extension, name,
+        CASE WHEN administrators.account_id IS NULL THEN accounts.role ELSE 'administrator' END AS role,
+        password_hash AS passwordHash
+      FROM accounts LEFT JOIN administrators ON administrators.account_id = accounts.id
+      WHERE username = ?
     `).get(username);
     if (!account || !(await verifyPassword(password, account.passwordHash))) {
       throw new HttpError(401, "Incorrect username or password.");
@@ -665,6 +782,57 @@ async function handleApi(request, response, pathname) {
     return sendJson(response, 200, { ok: true });
   }
 
+  if (request.method === "POST" && pathname === "/api/join-class") {
+    const account = getSessionAccount(request);
+    if (!account) throw new HttpError(401, "Sign in to join a class.");
+    if (account.role !== "student") throw new HttpError(403, "Only student accounts can join a class.");
+    const body = requireObject(await readJson(request));
+    const code = requiredText(body.code, "Class code", 20).replace(/\s+/g, "").toUpperCase();
+    if (!/^[A-Z0-9]{8}$/.test(code)) throw new HttpError(400, "Enter a valid 8-character class code.");
+    const section = database.prepare("SELECT id, title FROM sections WHERE class_code = ?").get(code);
+    if (!section) throw new HttpError(404, "That class code was not found. Check it with your teacher.");
+    const existingStudent = database.prepare(`
+      SELECT students.section_id AS sectionId, sections.title AS sectionTitle
+      FROM students JOIN sections ON sections.id = students.section_id
+      WHERE lower(students.email) = ? AND students.email <> ''
+      LIMIT 1
+    `).get(account.email.toLowerCase());
+    if (existingStudent) {
+      if (existingStudent.sectionId !== section.id) {
+        throw new HttpError(409, `This account is already linked to ${existingStudent.sectionTitle}.`);
+      }
+      return sendJson(response, 200, { section, alreadyJoined: true });
+    }
+    database.prepare(`
+      INSERT INTO students (id, section_id, name, email) VALUES (?, ?, ?, ?)
+    `).run(crypto.randomUUID(), section.id, account.name, account.email);
+    return sendJson(response, 201, { section, alreadyJoined: false });
+  }
+
+  if (request.method === "POST" && pathname === "/api/remove-student") {
+    const account = getSessionAccount(request);
+    if (!account) throw new HttpError(401, "Sign in to manage the roster.");
+    if (account.role !== "teacher") throw new HttpError(403, "Only teachers can manage the roster.");
+    const body = requireObject(await readJson(request));
+    const studentId = requiredText(body.studentId, "Student ID", 100);
+    const result = database.prepare("DELETE FROM students WHERE id = ?").run(studentId);
+    if (result.changes === 0) throw new HttpError(404, "Student was not found in the roster.");
+    return sendJson(response, 200, { ok: true });
+  }
+
+  if (request.method === "GET" && pathname === "/api/admin/accounts") {
+    const account = getSessionAccount(request);
+    if (!account) throw new HttpError(401, "Sign in to continue.");
+    if (account.role !== "administrator") throw new HttpError(403, "Administrator access is required.");
+    const accounts = database.prepare(`
+      SELECT accounts.id, accounts.name, accounts.email,
+        CASE WHEN administrators.account_id IS NULL THEN accounts.role ELSE 'administrator' END AS role
+      FROM accounts LEFT JOIN administrators ON administrators.account_id = accounts.id
+      ORDER BY accounts.name COLLATE NOCASE, accounts.email COLLATE NOCASE
+    `).all();
+    return sendJson(response, 200, { accounts });
+  }
+
   if (request.method === "GET" && pathname === "/api/data") {
     const account = getSessionAccount(request);
     if (!account) throw new HttpError(401, "Sign in to continue.");
@@ -677,6 +845,7 @@ async function handleApi(request, response, pathname) {
         );
         return {
           ...section,
+          classCode: undefined,
           geofence: isAccountSection ? section.geofence : {
             latitude: null,
             longitude: null,
@@ -702,7 +871,9 @@ async function handleApi(request, response, pathname) {
     if (account.role !== "teacher") throw new HttpError(403, "Only teachers can manage sections and subjects.");
     const data = validateAppData(await readJson(request));
     replaceAppData(data);
-    return sendJson(response, 200, { ok: true });
+    const classCodes = Object.fromEntries(database.prepare("SELECT id, class_code FROM sections").all()
+      .map((section) => [section.id, section.class_code]));
+    return sendJson(response, 200, { ok: true, classCodes });
   }
 
   if (request.method === "POST" && pathname === "/api/geofence") {
@@ -893,7 +1064,15 @@ const server = http.createServer((request, response) => {
   response.end(acceptsGzip ? zlib.gzipSync(entry.content) : entry.content);
 });
 
-server.listen(port, "0.0.0.0", () => {
-  console.log(`Tap Link is running at http://localhost:${port}`);
-  console.log(`SQLite database: ${databasePath}`);
-});
+void ensureDemoAccounts()
+  .then(() => {
+    server.listen(port, "0.0.0.0", () => {
+      console.log(`Tap Link is running at http://localhost:${port}`);
+      console.log(`SQLite database: ${databasePath}`);
+      console.log("Demo accounts: demo.teacher@taplink.local / teacher and demo.student@taplink.local / student");
+    });
+  })
+  .catch((error) => {
+    console.error("Could not create demo accounts:", error);
+    process.exitCode = 1;
+  });

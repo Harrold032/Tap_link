@@ -128,7 +128,7 @@ h1, h2, p { margin-top: 0; }
   background: var(--blue-pale);
 }
 
-.login-card, .roster-panel, .checkin-panel {
+.login-card, .roster-panel, .checkin-panel, .administrator-panel {
   border: 1px solid rgba(226, 231, 240, .9);
   border-radius: 18px;
   background: var(--paper);
@@ -471,6 +471,39 @@ h1, h2, p { margin-top: 0; }
 .section-name-wrap { flex: 1; }
 .section-manager .text-input { height: 40px; }
 .section-manager .button { min-height: 40px; white-space: nowrap; }
+.class-code-panel {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  margin: 0 0 12px;
+  padding: 13px 15px;
+  border: 1px solid #dfe7ff;
+  border-radius: 10px;
+  background: #f7f9ff;
+}
+.class-code-panel strong {
+  display: block;
+  margin: 5px 0 3px;
+  color: #304ca8;
+  font: 800 20px "Manrope", sans-serif;
+  letter-spacing: 2px;
+}
+.class-code-panel p { margin: 0; color: var(--muted); font-size: 10px; }
+.class-code-panel > span { color: var(--green); font-size: 11px; }
+.class-join-panel {
+  margin: 0 0 17px;
+  padding: 20px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--paper);
+}
+.class-join-panel h2 { margin: 0 0 5px; font: 700 16px "Manrope", sans-serif; }
+.class-join-panel p { margin: 0; color: var(--muted); font-size: 11px; }
+.class-join-panel form { display: flex; gap: 8px; margin-top: 13px; }
+.class-join-panel .text-input { max-width: 290px; height: 40px; letter-spacing: 1px; }
+.class-join-panel .button { min-height: 40px; white-space: nowrap; }
+.class-join-panel #class-join-message { margin-top: 10px; }
 .geofence-editor {
   margin: 18px 0 4px;
   padding: 18px 0;
@@ -548,6 +581,11 @@ h1, h2, p { margin-top: 0; }
 .button-absent:hover, .button-absent.is-active { color: white; border-color: var(--red); background: var(--red); }
 
 .attendance-sheet { margin-top: 25px; padding-top: 19px; border-top: 1px solid #eef0f4; }
+.administrator-panel { margin-top: 21px; padding: 24px; }
+.administrator-panel .attendance-sheet-heading { margin-bottom: 13px; }
+.administrator-panel .attendance-sheet-heading h2 { margin: 0 0 5px; font: 700 16px "Manrope", sans-serif; }
+.administrator-panel .attendance-sheet-heading p { margin: 0; color: var(--muted); font-size: 11px; }
+.administrator-table { min-width: 430px; }
 .attendance-sheet-heading {
   display: flex;
   align-items: center;
@@ -686,6 +724,7 @@ h1, h2, p { margin-top: 0; }
   .page-heading { flex-direction: column; align-items: flex-start; }
   .date-chip { margin: 0; padding: 9px 11px; }
   .section-grid { grid-template-columns: 1fr; gap: 10px; }
+  .administrator-panel { margin-top: 15px; padding: 17px 13px; }
   .section-card { min-height: 84px; padding: 0; }
   .section-open { min-height: 82px; padding: 15px 44px 15px 15px; }
   .section-create { max-width: none; }
@@ -706,6 +745,10 @@ h1, h2, p { margin-top: 0; }
   .subject-state { justify-self: end; align-self: start; padding: 5px 6px; font-size: 8px; }
   .roster-panel { margin-top: 15px; padding: 17px 13px; }
   .roster-heading { align-items: flex-start; flex-direction: column; }
+  .class-code-panel { align-items: flex-start; flex-direction: column; }
+  .class-join-panel { padding: 16px; }
+  .class-join-panel form { align-items: stretch; flex-direction: column; }
+  .class-join-panel .text-input { max-width: none; }
   .subject-select-wrap { width: 100%; flex-basis: auto; }
   .roster-heading .button-absent { width: 100%; }
   .subject-manager { align-items: stretch; }

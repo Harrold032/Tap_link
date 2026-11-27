@@ -26,6 +26,7 @@ const state = {
   name: "",
   email: "",
   authMode: "signin",
+  administratorAccounts: [],
   subjects: [...DEFAULT_SUBJECTS],
   sections: SECTIONS.map((section) => ({
     ...section,
@@ -141,13 +142,18 @@ async function enterAccount(account) {
   state.role = account.role;
   state.name = account.name;
   state.email = account.email;
-  await loadAppData();
   accountLabel.textContent = `${state.name} · ${state.role}`;
   accountBar.hidden = false;
   showDatabaseError();
+  if (state.role === "administrator") {
+    showView(state.role);
+    await refreshAdministratorAccounts();
+    return;
+  }
+  await loadAppData();
   showView(state.role);
   if (state.role === "teacher") renderTeacher();
-  else renderStudent();
+  else if (state.role === "student") renderStudent();
 }
 
 async function initializeApp() {
@@ -223,7 +229,8 @@ setAuthMode("signin");
 const views = {
   login: document.querySelector("#login-view"),
   teacher: document.querySelector("#teacher-view"),
-  student: document.querySelector("#student-view")
+  student: document.querySelector("#student-view"),
+  administrator: document.querySelector("#administrator-view")
 };
 const accountBar = document.querySelector("#account-bar");
 const accountLabel = document.querySelector("#account-label");
@@ -239,6 +246,7 @@ const attendanceHistoryBody = document.querySelector("#attendance-history-body")
 const attendanceHistoryTable = document.querySelector(".attendance-table");
 const attendanceHistoryEmpty = document.querySelector("#attendance-history-empty");
 const downloadAttendanceButton = document.querySelector("#download-attendance-csv");
+const administratorAccountsBody = document.querySelector("#administrator-accounts-body");
 let attendanceHistoryRequestId = 0;
 
 document.querySelector("#login-form").addEventListener("submit", async (event) => {
@@ -303,6 +311,7 @@ document.querySelector("#logout-button").addEventListener("click", async () => {
   state.subject = null;
   state.attendance = {};
   state.attendanceRecords = [];
+  state.administratorAccounts = [];
   checkinPanel.hidden = true;
   rosterPanel.hidden = true;
   accountBar.hidden = true;
@@ -357,6 +366,40 @@ function showView(name) {
     element.hidden = viewName !== name;
   }
 }
+
+function renderAdministratorAccounts() {
+  const rows = state.administratorAccounts.map((account) => {
+    const row = document.createElement("tr");
+    for (const value of [account.name, account.email, account.role]) {
+      const cell = document.createElement("td");
+      cell.textContent = value;
+      row.append(cell);
+    }
+    return row;
+  });
+  administratorAccountsBody.replaceChildren(...rows);
+  const count = state.administratorAccounts.length;
+  document.querySelector("#administrator-account-count").textContent =
+    `${count} account${count === 1 ? "" : "s"}`;
+  document.querySelector("#administrator-accounts-empty").hidden = count !== 0;
+}
+
+async function refreshAdministratorAccounts() {
+  const error = document.querySelector("#administrator-error");
+  error.hidden = true;
+  try {
+    const result = await apiRequest("/api/admin/accounts");
+    state.administratorAccounts = result.accounts;
+    renderAdministratorAccounts();
+  } catch (requestError) {
+    error.textContent = `Could not load accounts: ${requestError.message}`;
+    error.hidden = false;
+  }
+}
+
+document.querySelector("#refresh-administrator-accounts").addEventListener("click", () => {
+  void refreshAdministratorAccounts();
+});
 
 function attendanceKey(studentId, subject) {
   return `${studentId}:${subject}`;
@@ -539,10 +582,30 @@ function renderTeacher() {
   const section = selectedSection;
   rosterTitle.textContent = section.title;
   document.querySelector("#section-name").value = section.title;
+  renderSectionClassCode(section);
   renderGeofenceEditor(section);
   studentRoster.replaceChildren(...section.students.map((student) => renderStudentRow(student)));
   void loadAttendanceHistory();
 }
+
+function renderSectionClassCode(section) {
+  const code = section.classCode || "";
+  document.querySelector("#section-class-code").textContent = code || "Generating…";
+  document.querySelector("#copy-class-code").disabled = !code;
+  document.querySelector("#class-code-status").textContent = "";
+}
+
+document.querySelector("#copy-class-code").addEventListener("click", async () => {
+  const section = state.sections.find((candidate) => candidate.id === state.sectionId);
+  if (!section || !section.classCode) return;
+  const status = document.querySelector("#class-code-status");
+  try {
+    await navigator.clipboard.writeText(section.classCode);
+    status.textContent = "Code copied.";
+  } catch (error) {
+    status.textContent = `Could not copy the code: ${error.message}`;
+  }
+});
 
 function setGeofenceEditorStatus(message = "", type = "") {
   const status = document.querySelector("#geofence-editor-status");
@@ -926,8 +989,18 @@ function renderStudentRow(student) {
   deleteButton.type = "button";
   deleteButton.className = "button button-absent";
   deleteButton.textContent = "Delete";
-  deleteButton.addEventListener("click", () => {
+  deleteButton.addEventListener("click", async () => {
     if (!window.confirm(`Delete ${student.name} from this section?`)) return;
+    await dataSaveQueue;
+    try {
+      await apiRequest("/api/remove-student", {
+        method: "POST",
+        body: JSON.stringify({ studentId: student.id })
+      });
+    } catch (error) {
+      setStudentError(`Could not delete the student: ${error.message}`);
+      return;
+    }
     const section = state.sections.find((candidate) => candidate.id === state.sectionId);
     section.students = section.students.filter((candidate) => candidate.id !== student.id);
     if (state.editingStudentId === student.id) state.editingStudentId = null;
@@ -1070,8 +1143,14 @@ function queueAppDataSave() {
   dataSaveQueue = dataSaveQueue.then(() => apiRequest("/api/data", {
     method: "PUT",
     body
-  })).then(() => {
+  })).then((result) => {
+    state.sections = state.sections.map((section) => ({
+      ...section,
+      classCode: result.classCodes[section.id] || section.classCode
+    }));
     showDatabaseError();
+    const selectedSection = state.sections.find((section) => section.id === state.sectionId);
+    if (selectedSection) renderSectionClassCode(selectedSection);
     if (state.role === "teacher") void loadAttendanceHistory();
   }).catch((error) => {
     showDatabaseError(`Could not save app data: ${error.message}`);
@@ -1138,8 +1217,9 @@ function renderStudent() {
     ? linkedSection.title
     : "No class linked";
   const linkWarning = document.querySelector("#student-link-warning");
-  linkWarning.textContent = "Ask your teacher to add this account’s email to a class roster before checking in.";
+  linkWarning.textContent = "Join your teacher’s class with the code they shared before checking in.";
   linkWarning.hidden = Boolean(linkedStudent);
+  document.querySelector("#class-join-panel").hidden = Boolean(linkedStudent);
   subjectList.replaceChildren(...state.subjects.map((subject, index) => {
     const card = document.createElement("button");
     card.type = "button";
@@ -1174,6 +1254,29 @@ function renderStudent() {
     return card;
   }));
 }
+
+document.querySelector("#class-join-code").addEventListener("input", (event) => {
+  event.currentTarget.value = event.currentTarget.value.replace(/\s+/g, "").toUpperCase();
+});
+
+document.querySelector("#class-join-form").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const input = document.querySelector("#class-join-code");
+  const message = document.querySelector("#class-join-message");
+  message.hidden = true;
+  try {
+    await apiRequest("/api/join-class", {
+      method: "POST",
+      body: JSON.stringify({ code: input.value.trim().toUpperCase() })
+    });
+    input.value = "";
+    await loadAppData();
+    renderStudent();
+  } catch (error) {
+    message.textContent = error.message;
+    message.hidden = false;
+  }
+});
 
 function getStudentForAccount() {
   const email = String(state.email || "").trim().toLowerCase();

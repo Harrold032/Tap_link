@@ -109,6 +109,40 @@
         </section>
       </section>
 
+      <section id="administrator-view" class="dashboard" hidden>
+        <div class="page-heading">
+          <div>
+            <span class="eyebrow">ADMINISTRATOR</span>
+            <h1>Accounts</h1>
+            <p>View the registered account names, email addresses, and roles.</p>
+          </div>
+          <button id="refresh-administrator-accounts" class="button button-secondary" type="button">Refresh list</button>
+        </div>
+        <section class="administrator-panel" aria-labelledby="administrator-accounts-title">
+          <div class="attendance-sheet-heading">
+            <div>
+              <h2 id="administrator-accounts-title">Registered accounts</h2>
+              <p id="administrator-account-count">Loading accounts…</p>
+            </div>
+          </div>
+          <p id="administrator-error" class="auth-error" role="alert" hidden></p>
+          <div class="attendance-table-wrap">
+            <table class="attendance-table administrator-table">
+              <thead>
+                <tr>
+                  <th scope="col">Name</th>
+                  <th scope="col">Email</th>
+                  <th scope="col">Role</th>
+                </tr>
+              </thead>
+              <tbody id="administrator-accounts-body"></tbody>
+            </table>
+            <p id="administrator-accounts-empty" class="attendance-history-empty" hidden>No accounts have been registered.</p>
+          </div>
+          <p class="demo-hint">Passwords are private and are never shown here.</p>
+        </section>
+      </section>
+
       <section id="teacher-view" class="dashboard" hidden>
         <div class="page-heading">
           <div>
@@ -140,6 +174,15 @@
             </label>
             <button id="delete-subject-button" class="button button-absent" type="button">Delete subject</button>
           </div>
+          <section class="class-code-panel" aria-label="Class join code">
+            <div>
+              <span class="eyebrow">CLASS JOIN CODE</span>
+              <strong id="section-class-code"></strong>
+              <p>Share this code with students so they can join this section.</p>
+            </div>
+            <button id="copy-class-code" class="button button-secondary" type="button">Copy code</button>
+            <span id="class-code-status" role="status" aria-live="polite"></span>
+          </section>
           <div class="section-manager">
             <label class="section-name-wrap">
               <span class="visually-hidden">Section name</span>
@@ -227,6 +270,19 @@
           <div class="date-chip"><span class="status-dot"></span> <span id="student-section-label">No class linked</span></div>
         </div>
         <p id="student-link-warning" class="auth-error student-link-warning" role="alert" hidden></p>
+        <section id="class-join-panel" class="class-join-panel" aria-labelledby="class-join-title" hidden>
+          <div>
+            <h2 id="class-join-title">Join your class</h2>
+            <p>Enter the class code your teacher shared with you.</p>
+          </div>
+          <form id="class-join-form">
+            <label class="visually-hidden" for="class-join-code">Class code</label>
+            <input id="class-join-code" class="text-input" name="code" type="text" maxlength="8"
+              autocomplete="off" autocapitalize="characters" placeholder="8-character class code" required>
+            <button class="button button-primary" type="submit">Join class</button>
+          </form>
+          <p id="class-join-message" class="auth-error" role="alert" hidden></p>
+        </section>
         <div id="subject-list" class="subject-grid" aria-label="Your subjects"></div>
         <section id="checkin-panel" class="checkin-panel" hidden>
           <div class="checkin-copy">

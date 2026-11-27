@@ -11,6 +11,10 @@ Tap Link is a standalone browser website for classroom attendance.
 
 The map uses Leaflet, and the server uses Node's built-in SQLite support.
 
+## Administrator access
+
+Administrator access is assigned by the site owner and is not available in public account creation. Administrators sign in through the regular **Sign in** tab and can view account names, email addresses, and roles. Passwords are never displayed.
+
 ## Database storage
 
 The server creates `data/tap-link.sqlite` on first run. Accounts, hashed passwords, sections, section geofences, students, subjects, and attendance are saved there and shared by browsers using this server. Keep the `data` folder backed up; it is excluded from Git.
@@ -19,14 +23,16 @@ Existing accounts, sections, and subjects in this browser's local storage are im
 
 ## Demo flow
 
-- Create an account with a student or teacher role, then sign in using the account email as the username. Account details and password hashes are saved in SQLite.
+- Demo teacher: `demo.teacher@taplink.local` / `teacher`
+- Demo student: `demo.student@taplink.local` / `student`
+- Create an account with a student or teacher role, then sign in using the account email as the username. Administrator accounts are provisioned by the site owner. Account details and password hashes are saved in SQLite.
 - Forgot-password recovery checks the account username and email, then updates the stored password. It does not send email and is not suitable for production accounts.
-- Teachers can add students with an email address. A student account can check in when its email matches the roster entry.
+- Teachers can add students with an email address or share the unique class code shown in a section roster. Students enter the code from their dashboard to join that section; their account name and email are added to its roster automatically. Student accounts can join one section.
 - Students choose a subject and check their browser location. If they are inside their section's saved geofence, they are marked present automatically. They can also mark themselves present manually.
 - Teachers can add sections, edit or delete them from each section’s three-dot menu, and manage attendance by section and subject. Each section and subject has a date- and time-stamped attendance sheet with student names, email addresses, and statuses. Download the sheet as CSV to open or import it in Google Sheets or another spreadsheet application.
 - Attendance keeps one record per student, subject, and school date (Asia/Manila). Changing a status that day updates that row’s time and status.
 - Attendance rows from the older SQLite schema did not have timestamps; they are migrated with the date and time the new schema is first started.
-- Sections, their saved map locations and radii, student rosters, student emails, subjects, and attendance are saved in SQLite and persist across server restarts.
+- Sections, their unique class codes, saved map locations and radii, student rosters, student emails, subjects, and attendance are saved in SQLite and persist across server restarts. Existing sections are assigned class codes automatically when the server starts.
 
 ## GPS setup
 

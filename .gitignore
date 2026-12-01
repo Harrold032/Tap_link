@@ -16,3 +16,6 @@ android/.gradle/
 ios/Pods/
 .env
 .DS_Store
+tap-link-export.json
+.env.*
+!.env.example

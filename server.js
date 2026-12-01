@@ -116,7 +116,13 @@ function distanceInMeters(latitude1, longitude1, latitude2, longitude2) {
 async function db(query, context) {
   const { data, error } = await query;
   if (error) {
-    console.error(`Supabase error${context ? ` (${context})` : ""}:`, error);
+    console.error("SUPABASE DATABASE ERROR:", {
+  context,
+  message: error.message,
+  code: error.code,
+  details: error.details,
+  hint: error.hint
+});
     if (error.code === "23505") throw new HttpError(409, "A record with those details already exists.");
     if (error.code === "23503") throw new HttpError(400, "This record is linked to another record that does not exist.");
     throw new HttpError(500, "The database could not complete the request.");

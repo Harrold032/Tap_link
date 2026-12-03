@@ -157,8 +157,10 @@ async function enterAccount(account) {
 }
 
 async function initializeApp() {
-  await ensureLegacyMigration();
   try {
+    // temporarily skip migration
+    // await ensureLegacyMigration();
+
     const result = await apiRequest("/api/me");
     await enterAccount(result.account);
   } catch (error) {

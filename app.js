@@ -68,7 +68,13 @@ async function apiRequest(url, options = {}) {
     throw error;
   }
   if (!response.ok) {
-    const error = new Error(result.error || "The request could not be completed.");
+    const message =
+      typeof result.error === "string"
+        ? result.error
+        : result.error?.message ||
+          JSON.stringify(result.error) ||
+          "The request could not be completed.";
+    const error = new Error(message);
     error.status = response.status;
     throw error;
   }
@@ -158,9 +164,6 @@ async function enterAccount(account) {
 
 async function initializeApp() {
   try {
-    // temporarily skip migration
-    // await ensureLegacyMigration();
-
     const result = await apiRequest("/api/me");
     await enterAccount(result.account);
   } catch (error) {
@@ -268,7 +271,6 @@ document.querySelector("#login-form").addEventListener("submit", async (event) =
   }
 
   try {
-    await ensureLegacyMigration();
     let result;
     if (state.authMode === "create") {
       result = await apiRequest("/api/register", {
@@ -349,7 +351,6 @@ document.querySelector("#recovery-form").addEventListener("submit", async (event
   }
 
   try {
-    await ensureLegacyMigration();
     const result = await apiRequest("/api/recover", {
       method: "POST",
       body: JSON.stringify({ username, email, password: newPassword })
@@ -1376,8 +1377,6 @@ document.querySelector("#manual-present-button").addEventListener("click", () =>
 });
 
 void initializeApp().catch((error) => {
-  console.error("FULL ERROR:", error);
-  alert(JSON.stringify(error, null, 2));
   showDatabaseError(
     `Could not connect to the database: ${
       error?.message || JSON.stringify(error)

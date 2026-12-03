@@ -1374,5 +1374,11 @@ document.querySelector("#manual-present-button").addEventListener("click", () =>
 });
 
 void initializeApp().catch((error) => {
-  showDatabaseError(`Could not connect to the database: ${error.message}`);
+  console.error("FULL ERROR:", error);
+  alert(JSON.stringify(error, null, 2));
+  showDatabaseError(
+    `Could not connect to the database: ${
+      error?.message || JSON.stringify(error)
+    }`
+  );
 });

@@ -219,14 +219,56 @@ function createClassCode(reserved = new Set()) {
   return code;
 }
 
-async function loadAppData() {
-  const sections = await db(supabase.from("sections")
-    .select("id,title,class_code,geofence_latitude,geofence_longitude,geofence_radius_meters")
-    .order("id"), "load sections");
-  const students = await db(supabase.from("students").select("id,section_id,name,email").order("id"), "load students");
-  const subjects = await db(supabase.from("subjects").select("name").order("name"), "load subjects");
-  const attendanceRows = await db(supabase.from("attendance_records")
-    .select("student_id,subject,status").eq("attendance_date", schoolDate()), "load today's attendance");
+async function loadAppData(account) {
+  let sections = [];
+  let linkedStudents = [];
+  let sectionQuery = supabase.from("sections")
+    .select("id,title,class_code,teacher_id,geofence_latitude,geofence_longitude,geofence_radius_meters")
+    .order("id");
+  if (account.role === "teacher") {
+    sections = await db(sectionQuery.eq("teacher_id", account.id), "load teacher sections");
+  } else if (account.role === "student") {
+    linkedStudents = await db(supabase.from("students").select("id,section_id")
+      .eq("email", account.email), "find student's class");
+    const linkedSectionIds = [...new Set((linkedStudents || []).map((student) => student.section_id))];
+    if (linkedSectionIds.length) {
+      sections = await db(sectionQuery.in("id", linkedSectionIds).not("teacher_id", "is", null), "load student's sections");
+    }
+  } else if (account.role === "administrator") {
+    sections = await db(sectionQuery, "load all sections");
+  } else {
+    throw new HttpError(403, "This account cannot view class data.");
+  }
+
+  const sectionIds = (sections || []).map((section) => section.id);
+  const students = sectionIds.length
+    ? await db(supabase.from("students").select("id,section_id,name,email").in("section_id", sectionIds).order("id"), "load section students")
+    : [];
+  let subjectQuery = supabase.from("subjects").select("name").order("name");
+  if (account.role === "teacher") {
+    subjectQuery = subjectQuery.eq("teacher_id", account.id);
+  } else if (account.role === "student") {
+    const teacherIds = [...new Set((sections || []).map((section) => section.teacher_id).filter(Boolean))];
+    if (!teacherIds.length) subjectQuery = null;
+    else subjectQuery = subjectQuery.in("teacher_id", teacherIds);
+  }
+  const subjects = subjectQuery
+    ? await db(subjectQuery, "load visible subjects")
+    : [];
+  let attendanceQuery = supabase.from("attendance_records")
+    .select("student_id,subject,status").eq("attendance_date", schoolDate());
+  if (account.role !== "administrator" || sectionIds.length) {
+    if (!sectionIds.length) attendanceQuery = null;
+    else attendanceQuery = attendanceQuery.in("section_id", sectionIds);
+  }
+  if (account.role === "student") {
+    const studentIds = (linkedStudents || []).map((student) => student.id);
+    if (!studentIds.length) attendanceQuery = null;
+    else attendanceQuery = attendanceQuery.in("student_id", studentIds);
+  }
+  const attendanceRows = attendanceQuery
+    ? await db(attendanceQuery, "load today's attendance")
+    : [];
   const studentsBySection = new Map();
   for (const student of students || []) {
     if (!studentsBySection.has(student.section_id)) studentsBySection.set(student.section_id, []);
@@ -314,55 +356,77 @@ function validateAppData(value) {
   return { sections, students, subjects, attendance };
 }
 
-async function saveAppData(data) {
-  const currentSections = await db(supabase.from("sections").select("id,class_code"), "read existing sections");
+async function saveAppData(data, account) {
+  const currentSections = await db(supabase.from("sections").select("id,class_code,teacher_id")
+    .eq("teacher_id", account.id), "read teacher sections");
+  const requestedSectionIds = data.sections.map((row) => row.id);
+  if (requestedSectionIds.length) {
+    const requestedSections = await db(supabase.from("sections").select("id,teacher_id")
+      .in("id", requestedSectionIds), "verify submitted section ownership");
+    if ((requestedSections || []).some((section) => String(section.teacher_id) !== String(account.id))) {
+      throw new HttpError(403, "You cannot modify a class owned by another account.");
+    }
+  }
+  const requestedStudentIds = data.students.map((row) => row.id);
+  if (requestedStudentIds.length) {
+    const existingStudents = await db(supabase.from("students").select("id,section_id")
+      .in("id", requestedStudentIds), "verify submitted student ownership");
+    const existingSectionIds = [...new Set((existingStudents || []).map((student) => student.section_id))];
+    if (existingSectionIds.length) {
+      const existingSections = await db(supabase.from("sections").select("id,teacher_id")
+        .in("id", existingSectionIds), "verify existing student class ownership");
+      const ownerBySection = new Map((existingSections || []).map((section) => [section.id, section.teacher_id]));
+      if ((existingStudents || []).some((student) =>
+        String(ownerBySection.get(student.section_id)) !== String(account.id)
+      )) {
+        throw new HttpError(403, "You cannot modify a student in another teacher's class.");
+      }
+    }
+  }
   const existingCodes = new Map((currentSections || []).map((row) => [row.id, row.class_code]));
-  const reserved = new Set(data.sections.map((row) => existingCodes.get(row.id)).filter(Boolean));
+  const allCodes = await db(supabase.from("sections").select("class_code"), "read reserved class codes");
+  const reserved = new Set((allCodes || []).map((row) => row.class_code).filter(Boolean));
   const sectionRows = data.sections.map((row) => {
     const code = existingCodes.get(row.id) || createClassCode(reserved);
     reserved.add(code);
-    return { ...row, class_code: code };
+    return { ...row, teacher_id: account.id, class_code: code };
   });
 
   if (sectionRows.length) await db(supabase.from("sections").upsert(sectionRows, { onConflict: "id" }), "save sections");
   if (data.students.length) await db(supabase.from("students").upsert(data.students, { onConflict: "id" }), "save students");
-  if (data.subjects.length) await db(supabase.from("subjects").upsert(data.subjects, { onConflict: "name" }), "save subjects");
-  if (data.attendance.length) {
-    const now = new Date();
-    const date = schoolDate(now);
-    const studentMap = new Map(data.students.map((student) => [student.id, student]));
-    const sectionMap = new Map(sectionRows.map((section) => [section.id, section]));
-    const attendanceRows = data.attendance.map((row) => {
-      const student = studentMap.get(row.student_id);
-      const section = student && sectionMap.get(student.section_id);
-      return {
-        student_id: row.student_id, subject: row.subject, attendance_date: date,
-        marked_at: now.toISOString(), section_id: student.section_id,
-        section_title: section.title, student_name: student.name,
-        student_email: student.email || "", status: row.status
-      };
-    });
-    await db(supabase.from("attendance_records").upsert(attendanceRows, { onConflict: "student_id,subject,attendance_date" }), "save attendance");
+
+  const teacherSubjects = data.subjects.map((name) => ({ name, teacher_id: account.id }));
+  if (teacherSubjects.length) {
+    await db(supabase.from("subjects").upsert(teacherSubjects, { onConflict: "teacher_id,name" }), "save teacher subjects");
   }
 
   const desiredSectionIds = sectionRows.map((row) => row.id);
-  const oldSections = await db(supabase.from("sections").select("id"), "list sections for cleanup");
-  const removeSectionIds = (oldSections || []).map((row) => row.id).filter((id) => !desiredSectionIds.includes(id));
-  if (removeSectionIds.length) await db(supabase.from("sections").delete().in("id", removeSectionIds), "remove deleted sections");
+  const oldSectionIds = (currentSections || []).map((row) => row.id);
+  const desiredStudentIds = new Set(data.students.map((row) => row.id));
+  if (oldSectionIds.length) {
+    const oldStudents = await db(supabase.from("students").select("id")
+      .in("section_id", oldSectionIds), "list students for teacher cleanup");
+    const removeStudentIds = (oldStudents || []).map((row) => row.id).filter((id) => !desiredStudentIds.has(id));
+    if (removeStudentIds.length) {
+      await db(supabase.from("students").delete().in("id", removeStudentIds), "remove teacher's deleted students");
+    }
+  }
+  const removeSectionIds = oldSectionIds.filter((id) => !desiredSectionIds.includes(id));
+  if (removeSectionIds.length) {
+    await db(supabase.from("sections").delete().eq("teacher_id", account.id).in("id", removeSectionIds), "remove teacher's deleted sections");
+  }
 
-  const desiredStudentIds = data.students.map((row) => row.id);
-  const oldStudents = await db(supabase.from("students").select("id"), "list students for cleanup");
-  const removeStudentIds = (oldStudents || []).map((row) => row.id).filter((id) => !desiredStudentIds.includes(id));
-  if (removeStudentIds.length) await db(supabase.from("students").delete().in("id", removeStudentIds), "remove deleted students");
-
-  const desiredSubjects = data.subjects.map((row) => row.name);
-  const oldSubjects = await db(supabase.from("subjects").select("name"), "list subjects for cleanup");
-  const removeSubjects = (oldSubjects || []).map((row) => row.name).filter((name) => !desiredSubjects.includes(name));
-  if (removeSubjects.length) await db(supabase.from("subjects").delete().in("name", removeSubjects), "remove deleted subjects");
+  const currentSubjects = await db(supabase.from("subjects").select("name")
+    .eq("teacher_id", account.id), "list teacher subjects for cleanup");
+  const desiredSubjects = new Set(data.subjects);
+  const removeSubjects = (currentSubjects || []).map((row) => row.name).filter((name) => !desiredSubjects.has(name));
+  if (removeSubjects.length) {
+    await db(supabase.from("subjects").delete().eq("teacher_id", account.id).in("name", removeSubjects), "remove teacher's deleted subjects");
+  }
   return Object.fromEntries(sectionRows.map((row) => [row.id, row.class_code]));
 }
 
-async function migrateLegacyData(value) {
+async function migrateLegacyData(value, account) {
   const body = requireObject(value);
   const existing = await db(supabase.from("app_migrations").select("name").eq("name", "browser-local-storage").limit(1), "check browser migration");
   if (existing && existing.length) return false;
@@ -394,7 +458,7 @@ async function migrateLegacyData(value) {
       sections: normalizedSections, subjects: body.subjects,
       attendance: body.attendance && typeof body.attendance === "object" ? body.attendance : {}
     });
-    await saveAppData(validated);
+    await saveAppData(validated, account);
   }
   await db(supabase.from("app_migrations").insert({ name: "browser-local-storage" }), "record browser migration");
   return true;
@@ -411,10 +475,13 @@ async function handleApi(request, response) {
     if (!account) return sendJson(response, 401, { error: "Sign in to continue." });
     return sendJson(response, 200, { account: publicAccount(account) });
   }
-  if (method === "POST" || method === "PUT") checkSameOrigin(request);
+  if (method === "POST" || method === "PUT" || method === "DELETE") checkSameOrigin(request);
 
   if (method === "POST" && pathname === "/api/migrate") {
-    const migrated = await migrateLegacyData(await readJson(request));
+    const account = await getSessionAccount(request);
+    if (!account) throw new HttpError(401, "Sign in to continue.");
+    if (account.role !== "administrator") throw new HttpError(403, "Administrator access is required.");
+    const migrated = await migrateLegacyData(await readJson(request), account);
     return sendJson(response, 200, { migrated });
   }
 
@@ -494,27 +561,56 @@ async function handleApi(request, response) {
     const body = requireObject(await readJson(request));
     const code = requiredText(body.code, "Class code", 20).replace(/\s+/g, "").toUpperCase();
     if (!/^[A-Z0-9]{8}$/.test(code)) throw new HttpError(400, "Enter a valid 8-character class code.");
-    const sections = await db(supabase.from("sections").select("id,title").eq("class_code", code).limit(1), "find class code");
+    const sections = await db(supabase.from("sections").select("id,title,teacher_id")
+      .eq("class_code", code).not("teacher_id", "is", null).limit(1), "find class code");
     if (!sections || !sections.length) throw new HttpError(404, "That class code was not found. Check it with your teacher.");
     const section = sections[0];
-    const existing = await db(supabase.from("students").select("section_id").ilike("email", account.email).neq("email", "").limit(1), "check existing class membership");
-    if (existing && existing.length) {
-      if (existing[0].section_id !== section.id) {
-        const oldSection = await db(supabase.from("sections").select("title").eq("id", existing[0].section_id).limit(1), "get existing section");
+    const existingStudents = await db(supabase.from("students").select("id,section_id,name,email")
+      .eq("email", account.email).neq("email", ""), "check existing class membership");
+    const existingSectionIds = [...new Set((existingStudents || []).map((student) => student.section_id))];
+    let currentSectionIds = new Set();
+    if (existingSectionIds.length) {
+      const currentSections = await db(supabase.from("sections").select("id")
+        .in("id", existingSectionIds).not("teacher_id", "is", null), "find student's existing classes");
+      currentSectionIds = new Set((currentSections || []).map((item) => item.id));
+    }
+    const existing = (existingStudents || []).find((student) => currentSectionIds.has(student.section_id));
+    if (existing) {
+      if (existing.section_id !== section.id) {
+        const oldSection = await db(supabase.from("sections").select("title").eq("id", existing.section_id).limit(1), "get existing section");
         throw new HttpError(409, `This account is already linked to ${(oldSection[0] && oldSection[0].title) || "another class"}.`);
       }
-      return sendJson(response, 200, { section, alreadyJoined: true });
+      return sendJson(response, 200, { section: { id: section.id, title: section.title }, alreadyJoined: true });
+    }
+    const legacyStudent = (existingStudents || []).find((student) => !currentSectionIds.has(student.section_id));
+    if (legacyStudent) {
+      await db(supabase.from("students").update({
+        section_id: section.id,
+        name: account.name,
+        email: account.email
+      }).eq("id", legacyStudent.id), "move student from an unassigned legacy class");
+      return sendJson(response, 201, { section: { id: section.id, title: section.title }, alreadyJoined: false });
     }
     await db(supabase.from("students").insert({ id: crypto.randomUUID(), section_id: section.id, name: account.name, email: account.email }), "join class");
-    return sendJson(response, 201, { section, alreadyJoined: false });
+    return sendJson(response, 201, { section: { id: section.id, title: section.title }, alreadyJoined: false });
   }
 
   if (method === "POST" && pathname === "/api/remove-student") {
     const account = await getSessionAccount(request);
     if (!account) throw new HttpError(401, "Sign in to manage the roster.");
-    if (account.role !== "teacher") throw new HttpError(403, "Only teachers can manage the roster.");
+    if (account.role !== "teacher" && account.role !== "administrator") {
+      throw new HttpError(403, "Only teachers and administrators can manage the roster.");
+    }
     const body = requireObject(await readJson(request));
     const studentId = requiredText(body.studentId, "Student ID", 100);
+    const studentRows = await db(supabase.from("students").select("section_id")
+      .eq("id", studentId).limit(1), "find roster student");
+    if (!studentRows || !studentRows.length) throw new HttpError(404, "Student was not found in the roster.");
+    if (account.role === "teacher") {
+      const sections = await db(supabase.from("sections").select("id")
+        .eq("id", studentRows[0].section_id).eq("teacher_id", account.id).limit(1), "verify roster ownership");
+      if (!sections || !sections.length) throw new HttpError(404, "Student was not found in your roster.");
+    }
     const rows = await db(supabase.from("students").delete().eq("id", studentId).select("id"), "remove student");
     if (!rows || !rows.length) throw new HttpError(404, "Student was not found in the roster.");
     return sendJson(response, 200, { ok: true });
@@ -532,22 +628,45 @@ async function handleApi(request, response) {
     });
   }
 
+  const accountDeleteMatch = pathname.match(/^\/api\/admin\/accounts\/([^/]+)$/);
+  if (method === "DELETE" && accountDeleteMatch) {
+    const account = await getSessionAccount(request);
+    if (!account) throw new HttpError(401, "Sign in to continue.");
+    if (account.role !== "administrator") throw new HttpError(403, "Administrator access is required.");
+    let targetAccountId;
+    try { targetAccountId = decodeURIComponent(accountDeleteMatch[1]); }
+    catch { throw new HttpError(400, "Account ID is invalid."); }
+    if (!/^\d+$/.test(targetAccountId)) throw new HttpError(400, "Account ID is invalid.");
+    const result = await db(supabase.rpc("admin_delete_account", {
+      p_actor_account_id: account.id,
+      p_target_account_id: targetAccountId
+    }), "delete administrator-managed account");
+    if (result === "not_admin") throw new HttpError(403, "Administrator access is required.");
+    if (result === "cannot_delete_self") throw new HttpError(409, "You cannot delete your own account.");
+    if (result === "last_admin") throw new HttpError(409, "The last administrator account cannot be deleted.");
+    if (result === "not_found") throw new HttpError(404, "Account was not found.");
+    if (result !== "deleted") throw new HttpError(500, "The account could not be deleted.");
+    return sendJson(response, 200, { ok: true });
+  }
+
   if (method === "GET" && pathname === "/api/data") {
     const account = await getSessionAccount(request);
     if (!account) throw new HttpError(401, "Sign in to continue.");
-    const data = await loadAppData();
+    const data = await loadAppData(account);
     if (account.role === "student") {
       const studentIds = new Set();
       data.sections = data.sections.map((section) => {
-        const isAccountSection = section.students.some((student) => student.email.toLowerCase() === account.email.toLowerCase());
+        const accountStudents = section.students.filter((student) =>
+          student.email.toLowerCase() === account.email.toLowerCase()
+        );
+        const isAccountSection = accountStudents.length > 0;
         return {
           ...section,
           classCode: undefined,
           geofence: isAccountSection ? section.geofence : { latitude: null, longitude: null, radiusMeters: section.geofence.radiusMeters },
-          students: section.students.map((student) => {
-            const isAccountStudent = student.email.toLowerCase() === account.email.toLowerCase();
-            if (isAccountStudent) studentIds.add(student.id);
-            return { ...student, email: isAccountStudent ? student.email : "" };
+          students: accountStudents.map((student) => {
+            studentIds.add(student.id);
+            return student;
           })
         };
       });
@@ -561,11 +680,20 @@ async function handleApi(request, response) {
     if (!account) throw new HttpError(401, "Sign in to continue.");
     if (account.role !== "teacher") throw new HttpError(403, "Only teachers can manage sections and subjects.");
     const data = validateAppData(await readJson(request));
-    // Preserve roster entries tied to registered student accounts when the browser omits them.
-    const accounts = await db(supabase.from("accounts").select("email,role").eq("role", "student"), "load registered students");
-    const rosterEmails = new Set(data.students.map((row) => row.email.toLowerCase()).filter(Boolean));
-    const existingStudents = await db(supabase.from("students").select("id,section_id,name,email"), "preserve linked student roster");
+    if (!data.sections.length && data.subjects.length) {
+      throw new HttpError(400, "Create a class before adding subjects.");
+    }
     const sectionIds = new Set(data.sections.map((row) => row.id));
+    const existingStudents = sectionIds.size
+      ? await db(supabase.from("students").select("id,section_id,name,email")
+        .in("section_id", [...sectionIds]), "preserve linked student roster")
+      : [];
+    const existingEmails = [...new Set((existingStudents || []).map((row) => (row.email || "").toLowerCase()).filter(Boolean))];
+    const accounts = existingEmails.length
+      ? await db(supabase.from("accounts").select("email,role").eq("role", "student")
+        .in("email", existingEmails), "load registered students")
+      : [];
+    const rosterEmails = new Set(data.students.map((row) => row.email.toLowerCase()).filter(Boolean));
     const studentIds = new Set(data.students.map((row) => row.id));
     for (const student of existingStudents || []) {
       const email = (student.email || "").toLowerCase();
@@ -576,14 +704,16 @@ async function handleApi(request, response) {
         rosterEmails.add(email);
       }
     }
-    const classCodes = await saveAppData(data);
+    const classCodes = await saveAppData(data, account);
     return sendJson(response, 200, { ok: true, classCodes });
   }
 
   if (method === "POST" && pathname === "/api/geofence") {
     const account = await getSessionAccount(request);
     if (!account) throw new HttpError(401, "Sign in to continue.");
-    if (account.role !== "teacher") throw new HttpError(403, "Only teachers can set section locations.");
+    if (account.role !== "teacher" && account.role !== "administrator") {
+      throw new HttpError(403, "Only teachers and administrators can set section locations.");
+    }
     const body = requireObject(await readJson(request));
     const sectionId = requiredText(body.sectionId, "Section ID", 100);
     const latitude = body.latitude;
@@ -592,7 +722,13 @@ async function handleApi(request, response) {
     if (typeof latitude !== "number" || !Number.isFinite(latitude) || latitude < -90 || latitude > 90
       || typeof longitude !== "number" || !Number.isFinite(longitude) || longitude < -180 || longitude > 180) throw new HttpError(400, "Choose a valid point on the map.");
     if (!Number.isInteger(radiusMeters) || radiusMeters < 25 || radiusMeters > 5000) throw new HttpError(400, "Radius must be between 25 and 5000 meters.");
-    const rows = await db(supabase.from("sections").update({ geofence_latitude: latitude, geofence_longitude: longitude, geofence_radius_meters: radiusMeters }).eq("id", sectionId).select("id"), "update geofence");
+    let updateQuery = supabase.from("sections").update({
+      geofence_latitude: latitude,
+      geofence_longitude: longitude,
+      geofence_radius_meters: radiusMeters
+    }).eq("id", sectionId);
+    if (account.role === "teacher") updateQuery = updateQuery.eq("teacher_id", account.id);
+    const rows = await db(updateQuery.select("id"), "update geofence");
     if (!rows || !rows.length) throw new HttpError(404, "Section was not found.");
     return sendJson(response, 200, { geofence: { latitude, longitude, radiusMeters } });
   }
@@ -600,13 +736,22 @@ async function handleApi(request, response) {
   if (method === "GET" && pathname === "/api/attendance") {
     const account = await getSessionAccount(request);
     if (!account) throw new HttpError(401, "Sign in to continue.");
-    if (account.role !== "teacher") throw new HttpError(403, "Only teachers can view attendance sheets.");
+    if (account.role !== "teacher" && account.role !== "administrator") {
+      throw new HttpError(403, "Only teachers and administrators can view attendance sheets.");
+    }
     const sectionId = requiredText(url.searchParams.get("sectionId"), "Section ID", 100);
     const subject = requiredText(url.searchParams.get("subject"), "Subject");
-    const sections = await db(supabase.from("sections").select("id").eq("id", sectionId).limit(1), "verify attendance section");
+    let sectionQuery = supabase.from("sections").select("id,teacher_id").eq("id", sectionId).limit(1);
+    if (account.role === "teacher") sectionQuery = sectionQuery.eq("teacher_id", account.id);
+    const sections = await db(sectionQuery, "verify attendance section ownership");
     if (!sections || !sections.length) throw new HttpError(404, "Section was not found.");
+    let subjectQuery = supabase.from("subjects").select("name").eq("name", subject).limit(1);
+    if (sections[0].teacher_id === null) subjectQuery = subjectQuery.is("teacher_id", null);
+    else subjectQuery = subjectQuery.eq("teacher_id", sections[0].teacher_id);
+    const subjects = await db(subjectQuery, "verify attendance subject ownership");
+    if (!subjects || !subjects.length) throw new HttpError(404, "Subject was not found in this class.");
     const records = await db(supabase.from("attendance_records")
-      .select("attendance_date,marked_at,section_title,subject,student_id,student_name,student_email,status")
+      .select("attendance_date,marked_at,section_title,subject,student_id,student_name,student_email,account_id,latitude,longitude,status")
       .eq("section_id", sectionId).eq("subject", subject)
       .order("attendance_date", { ascending: false }).order("marked_at", { ascending: false }).order("student_name"), "load attendance history");
     const studentIds = [...new Set((records || []).map((row) => row.student_id))];
@@ -616,7 +761,8 @@ async function handleApi(request, response) {
       records: (records || []).map((row) => ({
         date: row.attendance_date, markedAt: row.marked_at, section: row.section_title,
         subject: row.subject, studentName: row.student_name,
-        email: row.student_email || emailById.get(row.student_id) || "", status: row.status
+        email: row.student_email || emailById.get(row.student_id) || "", status: row.status,
+        accountId: row.account_id, latitude: row.latitude, longitude: row.longitude
       }))
     });
   }
@@ -624,35 +770,74 @@ async function handleApi(request, response) {
   if (method === "POST" && pathname === "/api/attendance") {
     const account = await getSessionAccount(request);
     if (!account) throw new HttpError(401, "Sign in to continue.");
+    if (!["teacher", "student", "administrator"].includes(account.role)) {
+      throw new HttpError(403, "This account cannot manage attendance.");
+    }
     const body = requireObject(await readJson(request));
     const studentId = requiredText(body.studentId, "Student ID", 100);
     const subject = requiredText(body.subject, "Subject");
     const status = body.status;
     if (status !== "present" && status !== "absent") throw new HttpError(400, "Attendance status is invalid.");
     if (account.role === "student" && status !== "present") throw new HttpError(403, "Students can only mark attendance as present.");
+    if (account.role === "student" && body.coordinates === undefined) {
+      throw new HttpError(400, "Location is required to mark attendance.");
+    }
     const studentRows = await db(supabase.from("students").select("id,name,email,section_id").eq("id", studentId).limit(1), "find attendance student");
-    const subjectRows = await db(supabase.from("subjects").select("name").eq("name", subject).limit(1), "verify attendance subject");
-    if (!studentRows || !studentRows.length || !subjectRows || !subjectRows.length) throw new HttpError(404, "Student or subject was not found.");
+    if (!studentRows || !studentRows.length) throw new HttpError(404, "Student was not found.");
     const student = studentRows[0];
-    const sectionRows = await db(supabase.from("sections").select("id,title,geofence_latitude,geofence_longitude,geofence_radius_meters").eq("id", student.section_id).limit(1), "load attendance section");
+    let sectionQuery = supabase.from("sections").select("id,title,teacher_id,geofence_latitude,geofence_longitude,geofence_radius_meters")
+      .eq("id", student.section_id).limit(1);
+    if (account.role === "teacher") sectionQuery = sectionQuery.eq("teacher_id", account.id);
+    const sectionRows = await db(sectionQuery, "load attendance section");
     if (!sectionRows || !sectionRows.length) throw new HttpError(404, "Student's section was not found.");
     const section = sectionRows[0];
-    if (account.role === "student" && (student.email || "").toLowerCase() !== account.email.toLowerCase()) throw new HttpError(403, "Ask your teacher to add this account’s email to the class roster.");
+    if (account.role === "student") {
+      if ((student.email || "").toLowerCase() !== account.email.toLowerCase()) {
+        throw new HttpError(403, "Ask your teacher to add this account’s email to the class roster.");
+      }
+      if (!section.teacher_id) throw new HttpError(404, "Student's class was not found.");
+    }
+    let subjectQuery = supabase.from("subjects").select("name").eq("name", subject).limit(1);
+    if (section.teacher_id === null) subjectQuery = subjectQuery.is("teacher_id", null);
+    else subjectQuery = subjectQuery.eq("teacher_id", section.teacher_id);
+    const subjectRows = await db(subjectQuery, "verify attendance subject ownership");
+    if (!subjectRows || !subjectRows.length) throw new HttpError(404, "Subject was not found in this class.");
+    let coordinates = null;
     if (body.coordinates !== undefined) {
-      const coordinates = requireObject(body.coordinates);
-      if (typeof coordinates.latitude !== "number" || !Number.isFinite(coordinates.latitude) || coordinates.latitude < -90 || coordinates.latitude > 90
-        || typeof coordinates.longitude !== "number" || !Number.isFinite(coordinates.longitude) || coordinates.longitude < -180 || coordinates.longitude > 180) throw new HttpError(400, "Current location coordinates are invalid.");
-      if (section.geofence_latitude === null || section.geofence_longitude === null) throw new HttpError(409, "This section does not have an automatic check-in location yet.");
-      const distance = distanceInMeters(coordinates.latitude, coordinates.longitude, section.geofence_latitude, section.geofence_longitude);
-      if (distance > section.geofence_radius_meters) throw new HttpError(403, "You are outside this section’s automatic check-in radius.");
+      const requestCoordinates = requireObject(body.coordinates);
+      if (typeof requestCoordinates.latitude !== "number" || !Number.isFinite(requestCoordinates.latitude) || requestCoordinates.latitude < -90 || requestCoordinates.latitude > 90
+        || typeof requestCoordinates.longitude !== "number" || !Number.isFinite(requestCoordinates.longitude) || requestCoordinates.longitude < -180 || requestCoordinates.longitude > 180) throw new HttpError(400, "Current location coordinates are invalid.");
+      coordinates = { latitude: requestCoordinates.latitude, longitude: requestCoordinates.longitude };
+      if ((section.geofence_latitude === null) !== (section.geofence_longitude === null)) {
+        throw new HttpError(409, "This class has an incomplete check-in location.");
+      }
+      if (section.geofence_latitude !== null) {
+        const distance = distanceInMeters(coordinates.latitude, coordinates.longitude, section.geofence_latitude, section.geofence_longitude);
+        if (distance > section.geofence_radius_meters) throw new HttpError(403, "You are outside this section’s automatic check-in radius.");
+      }
     }
     const markedAt = new Date();
+    const previousRows = await db(supabase.from("attendance_records")
+      .select("account_id,latitude,longitude")
+      .eq("student_id", student.id).eq("subject", subject)
+      .eq("attendance_date", schoolDate(markedAt)).limit(1), "load existing attendance details");
+    const previous = previousRows && previousRows[0];
+    const savedCoordinates = coordinates || (
+      previous && Number.isFinite(previous.latitude) && Number.isFinite(previous.longitude)
+        ? { latitude: previous.latitude, longitude: previous.longitude }
+        : null
+    );
     await db(supabase.from("attendance_records").upsert({
       student_id: student.id, subject, attendance_date: schoolDate(markedAt), marked_at: markedAt.toISOString(),
       section_id: student.section_id, section_title: section.title,
-      student_name: student.name, student_email: student.email || "", status
+      student_name: student.name, student_email: student.email || "", status,
+      account_id: account.role === "student" ? account.id : previous ? previous.account_id : null,
+      latitude: savedCoordinates ? savedCoordinates.latitude : null,
+      longitude: savedCoordinates ? savedCoordinates.longitude : null
     }, { onConflict: "student_id,subject,attendance_date" }), "save attendance");
-    return sendJson(response, 200, { ok: true, attendanceDate: schoolDate(markedAt) });
+    return sendJson(response, 200, {
+      ok: true, attendanceDate: schoolDate(markedAt), markedAt: markedAt.toISOString()
+    });
   }
 
   return sendJson(response, 404, { error: "API endpoint not found." });

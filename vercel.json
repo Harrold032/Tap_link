@@ -5,6 +5,9 @@
     },
     "api/admin/accounts.js": {
       "maxDuration": 10
+    },
+    "api/admin/accounts/[id].js": {
+      "maxDuration": 10
     }
   }
 }

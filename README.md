@@ -9,7 +9,7 @@ Tap Link is a standalone browser website for classroom attendance.
 3. Run `npm start`.
 4. Open `http://localhost:3000` on this computer.
 
-The map uses Leaflet, and the server uses Node's built-in SQLite support.
+The map uses Leaflet. The server stores application data in Supabase.
 
 ## Administrator access
 
@@ -17,22 +17,25 @@ Administrator access is assigned by the site owner and is not available in publi
 
 ## Database storage
 
-The server creates `data/tap-link.sqlite` on first run. Accounts, hashed passwords, sections, section geofences, students, subjects, and attendance are saved there and shared by browsers using this server. Keep the `data` folder backed up; it is excluded from Git.
+The server stores accounts, sessions, classes, subjects, geofences, and attendance in Supabase. Configure `SUPABASE_URL` and `SUPABASE_SECRET_KEY` in the server environment; the secret key is server-only and must never be exposed to browser code.
 
-Existing accounts, sections, and subjects in this browser's local storage are imported once when the app first connects to the database. Passwords are re-hashed with scrypt when an imported account signs in.
+Before deploying schema-dependent changes, run the SQL migration in `supabase/migrations` in the Supabase SQL editor. Existing sections and subjects are deliberately left without an owner because the old data has no reliable teacher mapping; teachers will not see those rows, while administrator API access remains global. Assign legacy rows only after verifying their correct teacher.
+
+Passwords are hashed with scrypt before storage.
 
 ## Demo flow
 
 - Demo teacher: `demo.teacher@taplink.local` / `teacher`
 - Demo student: `demo.student@taplink.local` / `student`
-- Create an account with a student or teacher role, then sign in using the account email as the username. Administrator accounts are provisioned by the site owner. Account details and password hashes are saved in SQLite.
+- Create an account with a student or teacher role, then sign in using the account email as the username. Administrator accounts are provisioned by the site owner. Account details and password hashes are saved in Supabase.
 - Forgot-password recovery checks the account username and email, then updates the stored password. It does not send email and is not suitable for production accounts.
 - Teachers can add students with an email address or share the unique class code shown in a section roster. Students enter the code from their dashboard to join that section; their account name and email are added to its roster automatically. Student accounts can join one section.
-- Students choose a subject and check their browser location. If they are inside their section's saved geofence, they are marked present automatically. They can also mark themselves present manually.
+- Each teacher starts with no classes or subjects and can create private classes, sections, and subjects. Teachers can access only their own classes and attendance.
+- Students must grant GPS permission to mark attendance. Coordinates, timestamp, student account, name, subject, and section are stored with the attendance record. When a class geofence is configured, the server also checks that the student is inside it. Browser-reported coordinates can be spoofed.
+- Teachers can open an attendance row to see its recorded coordinates and map. Administrators can delete accounts subject to self-deletion and last-administrator protections.
 - Teachers can add sections, edit or delete them from each section’s three-dot menu, and manage attendance by section and subject. Each section and subject has a date- and time-stamped attendance sheet with student names, email addresses, and statuses. Download the sheet as CSV to open or import it in Google Sheets or another spreadsheet application.
 - Attendance keeps one record per student, subject, and school date (Asia/Manila). Changing a status that day updates that row’s time and status.
-- Attendance rows from the older SQLite schema did not have timestamps; they are migrated with the date and time the new schema is first started.
-- Sections, their unique class codes, saved map locations and radii, student rosters, student emails, subjects, and attendance are saved in SQLite and persist across server restarts. Existing sections are assigned class codes automatically when the server starts.
+- Sections, their unique class codes, saved map locations and radii, student rosters, student emails, subjects, and attendance persist in Supabase. Existing sections are assigned class codes automatically when saved.
 
 ## GPS setup
 

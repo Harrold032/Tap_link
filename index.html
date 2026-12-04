@@ -7,10 +7,8 @@
     <meta name="description" content="Tap Link classroom attendance">
     <title>Tap Link — Attendance</title>
     <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='18' fill='%234268e8'/%3E%3Ctext x='32' y='43' text-anchor='middle' font-family='Arial' font-size='36' font-weight='700' fill='white'%3ET%3C/text%3E%3C/svg%3E">
-<link
-  rel="stylesheet"
-  href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css"
-/>    <link rel="stylesheet" href="styles.css">
+    <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
+    <link rel="stylesheet" href="styles.css">
   </head>
   <body>
     <main id="app" class="app-shell">
@@ -33,7 +31,7 @@
           <p>Tap Link helps teachers manage class attendance and lets students check in when they arrive.</p>
           <div class="welcome-note">
             <span class="note-icon" aria-hidden="true">✦</span>
-            <span>Manual check-in is always available.</span>
+            <span>Student check-in requires GPS permission.</span>
           </div>
         </div>
 
@@ -135,6 +133,7 @@
                   <th scope="col">Name</th>
                   <th scope="col">Email</th>
                   <th scope="col">Role</th>
+                  <th scope="col">Actions</th>
                 </tr>
               </thead>
               <tbody id="administrator-accounts-body"></tbody>
@@ -156,12 +155,13 @@
         </div>
         <div class="section-create">
           <label class="section-create-wrap">
-            <span class="visually-hidden">New section name</span>
-            <input id="new-section" class="text-input" type="text" placeholder="New section name">
+            <span class="visually-hidden">New class name</span>
+            <input id="new-section" class="text-input" type="text" placeholder="Class name">
           </label>
-          <button id="add-section-button" class="button button-primary" type="button">Add section</button>
+          <button id="add-section-button" class="button button-primary" type="button">+ Create Class</button>
         </div>
         <p id="section-list-error" class="auth-error" role="alert" hidden></p>
+        <p id="teacher-empty-state" class="teacher-empty-state" hidden>No classes yet.</p>
         <div id="section-list" class="section-grid" aria-label="Class sections"></div>
         <section id="roster-panel" class="roster-panel" hidden>
           <div class="roster-heading">
@@ -243,7 +243,7 @@
               <button id="download-attendance-csv" class="button button-secondary" type="button">Download CSV</button>
             </div>
             <div class="attendance-table-wrap">
-              <table class="attendance-table">
+              <table id="attendance-history-table" class="attendance-table">
                 <thead>
                   <tr>
                     <th scope="col">Date</th>
@@ -258,6 +258,21 @@
               </table>
               <p id="attendance-history-empty" class="attendance-history-empty" hidden>No attendance has been recorded for this subject yet.</p>
             </div>
+            <section id="attendance-details" class="attendance-details" aria-labelledby="attendance-details-title" hidden>
+              <div class="attendance-details-heading">
+                <h3 id="attendance-details-title">Attendance details</h3>
+                <button id="close-attendance-details" class="button button-quiet" type="button">Close</button>
+              </div>
+              <dl class="attendance-details-fields">
+                <div><dt>Student</dt><dd id="attendance-detail-student"></dd></div>
+                <div><dt>Account ID</dt><dd id="attendance-detail-account-id"></dd></div>
+                <div><dt>Date and time</dt><dd id="attendance-detail-time"></dd></div>
+                <div><dt>Latitude</dt><dd id="attendance-detail-latitude"></dd></div>
+                <div><dt>Longitude</dt><dd id="attendance-detail-longitude"></dd></div>
+              </dl>
+              <p id="attendance-detail-no-location" class="attendance-history-empty" hidden>No GPS location was recorded for this attendance.</p>
+              <div id="attendance-detail-map" class="attendance-detail-map" role="application" aria-label="Attendance location map" hidden></div>
+            </section>
           </section>
         </section>
       </section>
@@ -290,7 +305,7 @@
           <div class="checkin-copy">
             <span class="eyebrow">SUBJECT CHECK-IN</span>
             <h2 id="checkin-title"></h2>
-            <p id="checkin-description">When you open a subject, Tap Link can check your current location against your section’s saved check-in area.</p>
+            <p id="checkin-description">Attendance requires a GPS location. Your teacher’s check-in area is enforced when one is set.</p>
           </div>
           <div class="checkin-actions">
             <div id="location-status" class="location-status" role="status" aria-live="polite">
@@ -298,22 +313,19 @@
               <span>Location check starts when you select a subject.</span>
             </div>
             <div class="action-row">
-              <button id="location-button" class="button button-primary" type="button">Check location</button>
-              <button id="manual-present-button" class="button button-secondary" type="button">Mark present manually</button>
+              <button id="location-button" class="button button-primary" type="button">Check location &amp; mark present</button>
             </div>
           </div>
           <div class="demo-banner">
             <span aria-hidden="true">ⓘ</span>
-            <span>Your teacher sets the check-in pin and radius for your section. Location access requires your permission and can be less accurate indoors.</span>
+            <span>Location access requires your permission and can be less accurate indoors. Browser-reported coordinates can be spoofed.</span>
           </div>
         </section>
       </section>
 
       <footer class="footer">Tap Link <span>·</span> Attendance made clear.</footer>
     </main>
-    <script
-  src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js">
-</script>
+    <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
     <script src="app.js" defer></script>
   </body>
 </html>

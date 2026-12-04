@@ -22,6 +22,7 @@ const ACCOUNTS_KEY = "tap-link-accounts";
 const DEFAULT_SUBJECTS = ["Mathematics", "English", "Science"];
 
 const state = {
+  accountId: null,
   role: null,
   name: "",
   email: "",
@@ -145,6 +146,7 @@ async function loadAppData() {
 }
 
 async function enterAccount(account) {
+  state.accountId = account.id;
   state.role = account.role;
   state.name = account.name;
   state.email = account.email;
@@ -248,11 +250,15 @@ const subjectList = document.querySelector("#subject-list");
 const checkinPanel = document.querySelector("#checkin-panel");
 const locationStatus = document.querySelector("#location-status");
 const attendanceHistoryBody = document.querySelector("#attendance-history-body");
-const attendanceHistoryTable = document.querySelector(".attendance-table");
+const attendanceHistoryTable = document.querySelector("#attendance-history-table");
 const attendanceHistoryEmpty = document.querySelector("#attendance-history-empty");
 const downloadAttendanceButton = document.querySelector("#download-attendance-csv");
+const attendanceDetails = document.querySelector("#attendance-details");
+const attendanceDetailMapElement = document.querySelector("#attendance-detail-map");
 const administratorAccountsBody = document.querySelector("#administrator-accounts-body");
 let attendanceHistoryRequestId = 0;
+let attendanceDetailMap;
+let attendanceDetailMarker;
 
 document.querySelector("#login-form").addEventListener("submit", async (event) => {
   event.preventDefault();
@@ -309,6 +315,7 @@ document.querySelector("#logout-button").addEventListener("click", async () => {
     return;
   }
   state.role = null;
+  state.accountId = null;
   state.name = "";
   state.email = "";
   state.sectionId = null;
@@ -378,6 +385,27 @@ function renderAdministratorAccounts() {
       cell.textContent = value;
       row.append(cell);
     }
+    const actions = document.createElement("td");
+    const deleteButton = document.createElement("button");
+    deleteButton.type = "button";
+    deleteButton.className = "button button-absent";
+    deleteButton.textContent = "Delete";
+    deleteButton.disabled = String(account.id) === String(state.accountId);
+    if (deleteButton.disabled) deleteButton.title = "You cannot delete your own account.";
+    deleteButton.addEventListener("click", async () => {
+      if (!window.confirm(`Delete the account for ${account.name} (${account.email})?`)) return;
+      const error = document.querySelector("#administrator-error");
+      error.hidden = true;
+      try {
+        await apiRequest(`/api/admin/accounts/${encodeURIComponent(account.id)}`, { method: "DELETE" });
+        await refreshAdministratorAccounts();
+      } catch (requestError) {
+        error.textContent = `Could not delete account: ${requestError.message}`;
+        error.hidden = false;
+      }
+    });
+    actions.append(deleteButton);
+    row.append(actions);
     return row;
   });
   administratorAccountsBody.replaceChildren(...rows);
@@ -439,6 +467,7 @@ function setAttendance(studentId, subject, status, coordinates = null) {
 }
 
 function renderTeacher() {
+  document.querySelector("#teacher-empty-state").hidden = state.sections.length !== 0;
   sectionList.replaceChildren(...state.sections.map((section) => {
     const card = document.createElement("article");
     card.className = `section-card${state.sectionId === section.id ? " is-selected" : ""}`;
@@ -507,6 +536,10 @@ function renderTeacher() {
     deleteButton.addEventListener("click", () => {
       if (!window.confirm(`Delete "${section.title}" and its ${section.students.length} students?`)) return;
       state.sections = state.sections.filter((candidate) => candidate.id !== section.id);
+      if (!state.sections.length) {
+        state.subjects = [];
+        state.subject = null;
+      }
       if (state.sectionId === section.id) {
         state.sectionId = null;
         state.editingStudentId = null;
@@ -802,6 +835,7 @@ function formatAttendanceTime(timestamp) {
 
 async function loadAttendanceHistory() {
   const requestId = ++attendanceHistoryRequestId;
+  attendanceDetails.hidden = true;
   const section = state.sections.find((candidate) => candidate.id === state.sectionId);
   if (state.role !== "teacher" || !section || !state.subject) {
     state.attendanceRecords = [];
@@ -829,6 +863,18 @@ function renderAttendanceHistory() {
   downloadAttendanceButton.disabled = !state.sectionId || !state.subject;
   attendanceHistoryBody.replaceChildren(...records.map((record) => {
     const row = document.createElement("tr");
+    row.className = "attendance-record-row";
+    row.tabIndex = 0;
+    row.setAttribute("role", "button");
+    row.setAttribute("aria-label", `View attendance details for ${record.studentName}`);
+    const showDetails = () => showAttendanceDetails(record);
+    row.addEventListener("click", showDetails);
+    row.addEventListener("keydown", (event) => {
+      if (event.key === "Enter" || event.key === " ") {
+        event.preventDefault();
+        showDetails();
+      }
+    });
     const values = [
       formatAttendanceDate(record.date),
       formatAttendanceTime(record.markedAt),
@@ -850,6 +896,45 @@ function renderAttendanceHistory() {
     return row;
   }));
 }
+
+function showAttendanceDetails(record) {
+  const hasLocation = Number.isFinite(record.latitude) && Number.isFinite(record.longitude);
+  document.querySelector("#attendance-detail-student").textContent = record.studentName;
+  document.querySelector("#attendance-detail-account-id").textContent = record.accountId || "Not linked";
+  document.querySelector("#attendance-detail-time").textContent =
+    `${formatAttendanceDate(record.date)} at ${formatAttendanceTime(record.markedAt)}`;
+  document.querySelector("#attendance-detail-latitude").textContent =
+    hasLocation ? record.latitude.toFixed(6) : "Not recorded";
+  document.querySelector("#attendance-detail-longitude").textContent =
+    hasLocation ? record.longitude.toFixed(6) : "Not recorded";
+  attendanceDetails.hidden = false;
+  document.querySelector("#attendance-detail-no-location").hidden = hasLocation;
+  attendanceDetailMapElement.hidden = !hasLocation;
+  if (!hasLocation) return;
+  window.requestAnimationFrame(() => {
+    if (!window.L) {
+      showDatabaseError("The map library is unavailable, but the recorded coordinates are shown above.");
+      return;
+    }
+    const point = [record.latitude, record.longitude];
+    if (!attendanceDetailMap) {
+      attendanceDetailMap = window.L.map(attendanceDetailMapElement).setView(point, 16);
+      window.L.tileLayer("https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png", {
+        maxZoom: 19,
+        attribution: '&copy; <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener noreferrer">OpenStreetMap contributors</a>'
+      }).addTo(attendanceDetailMap);
+      attendanceDetailMarker = window.L.marker(point).addTo(attendanceDetailMap);
+    } else {
+      attendanceDetailMap.setView(point, 16);
+      attendanceDetailMarker.setLatLng(point);
+    }
+    attendanceDetailMap.invalidateSize();
+  });
+}
+
+document.querySelector("#close-attendance-details").addEventListener("click", () => {
+  attendanceDetails.hidden = true;
+});
 
 function escapeCsv(value) {
   let text = String(value == null ? "" : value);
@@ -1313,16 +1398,16 @@ async function markStudentPresent(source, coordinates = null) {
 
 function checkLocationAndCheckIn() {
   const student = getStudentForAccount();
+  if (!student) {
+    setLocationMessage("Ask your teacher to add this account’s email to a class roster.", "error");
+    return;
+  }
   const section = student && state.sections.find((candidate) =>
     candidate.students.some((rosterStudent) => rosterStudent.id === student.id)
   );
   const geofence = section && section.geofence;
-  if (!geofence || !Number.isFinite(geofence.latitude) || !Number.isFinite(geofence.longitude)) {
-    setLocationMessage("Your teacher has not set a check-in location for this section yet. You can still check in manually.", "error");
-    return;
-  }
   if (!navigator.geolocation) {
-    setLocationMessage("Location isn’t available in this browser. You can still check in manually.", "error");
+    setLocationMessage("Location is required to mark attendance, but it is unavailable in this browser.", "error");
     return;
   }
 
@@ -1332,16 +1417,20 @@ function checkLocationAndCheckIn() {
         latitude: position.coords.latitude,
         longitude: position.coords.longitude
       };
-      const distance = distanceInMeters(
-        coordinates.latitude,
-        coordinates.longitude,
-        geofence.latitude,
-        geofence.longitude
-      );
-      if (distance <= geofence.radiusMeters) {
-        markStudentPresent("You’re inside your section’s check-in area. Marked present automatically.", coordinates);
+      if (geofence && Number.isFinite(geofence.latitude) && Number.isFinite(geofence.longitude)) {
+        const distance = distanceInMeters(
+          coordinates.latitude,
+          coordinates.longitude,
+          geofence.latitude,
+          geofence.longitude
+        );
+        if (distance > geofence.radiusMeters) {
+          setLocationMessage(`You’re about ${Math.round(distance)} m from your section’s check-in point. Attendance was not marked.`, "error");
+          return;
+        }
+        markStudentPresent("You’re inside your section’s check-in area. Marked present.", coordinates);
       } else {
-        setLocationMessage(`You’re about ${Math.round(distance)} m from your section’s check-in point. You can still check in manually.`, "error");
+        markStudentPresent("GPS location recorded. Your teacher has not set a check-in area.", coordinates);
       }
     },
     (error) => {
@@ -1350,7 +1439,7 @@ function checkLocationAndCheckIn() {
         : error.code === error.TIMEOUT
           ? "Location check timed out."
           : "Your location couldn’t be determined.";
-      setLocationMessage(`${reason} You can still check in manually.`, "error");
+      setLocationMessage(`${reason} Location is required to mark attendance.`, "error");
     },
     { enableHighAccuracy: true, timeout: 10000, maximumAge: 0 }
   );
@@ -1370,10 +1459,6 @@ function distanceInMeters(latitude1, longitude1, latitude2, longitude2) {
 document.querySelector("#location-button").addEventListener("click", () => {
   setLocationMessage("Checking your location…", "neutral");
   checkLocationAndCheckIn();
-});
-
-document.querySelector("#manual-present-button").addEventListener("click", () => {
-  markStudentPresent("Marked present manually.");
 });
 
 void initializeApp().catch((error) => {
